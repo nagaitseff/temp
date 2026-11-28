@@ -192,7 +192,7 @@ pipeline {
         booleanParam(name: 'DIFF_COPY', defaultValue: false,
                      description: 'При включённом RESTORE_COPY запросить свежую копию SOURCE_INFOBASE на момент выполнения заявки. С продуктивной базы оркестратор снимет временную дифференциальную копию, с других источников полную. При снятом DIFF_COPY используется уже доступная копия.')
         string(name: 'TARGET_INFOBASE', defaultValue: '',
-               description: 'Тестовая база, в которой выполняются выбранные действия. При RESTORE_COPY её содержимое будет заменено. Укажите полный адрес, например UKM-SAPP145:6541|ERP_DEV_NAGAYTSEV.')
+               description: 'Полный адрес вашей тестовой базы, например UKM-SAPP145:6541|ERP_DEV_EXAMPLE. В каждом prepare база блокируется и fm_release.epf создаёт пользователей, даже при снятых флажках установки. RESTORE_COPY заменяет содержимое базы копией источника.')
         booleanParam(name: 'CONFIRM_TARGET', defaultValue: false,
                      description: 'Обязательно при RESTORE_COPY. Сверьте SOURCE_INFOBASE и TARGET_INFOBASE и отметьте флажок, чтобы подтвердить замену содержимого тестовой базы.')
         booleanParam(name: 'INSTALL_CF', defaultValue: true,
@@ -210,7 +210,7 @@ pipeline {
             credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
             defaultValue: 'erp-dataexchange-password',
             required: false,
-            description: 'Выберите Jenkins Secret Text с паролем ENTERPRISE_USER, например erp-dataexchange-password. При RESTORE_COPY этот пароль устанавливается оркестратором. Для существующей базы нужен действующий пароль. В режиме wait поле не требуется.'
+            description: 'Выберите Secret text для ENTERPRISE_USER. Для существующей базы нужен действующий пароль. При RESTORE_COPY укажите новый пароль длиной от 6 символов, только A–Z, a–z и 0–9, хотя бы по одному из каждой группы. В wait поле можно оставить пустым.'
         )
         booleanParam(name: 'VERBOSE_LOG', defaultValue: false,
                      description: 'Включите для диагностики сборки и запуска 1С, чтобы видеть подробные сообщения Mechel уровня DEBUG. Для обычного прогона достаточно INFO.')
@@ -226,7 +226,7 @@ pipeline {
         string(name: 'LABEL', defaultValue: 'erp_nightly',
                description: 'Метка Windows-агента Jenkins с установленными OneScript и 1С. Например, erp_nightly. С той же меткой и на том же агенте переиспользуется существующий клон ERP.')
         choice(name: 'RESTORE_MODE', choices: ['prepare', 'wait'],
-               description: 'Выберите prepare для подготовки базы с выбранными флажками. Выберите wait, чтобы только дождаться результата уже созданной заявки по RESTORE_GUID.')
+               description: 'prepare выполняет выбранные действия. wait проверяет результат заявки по RESTORE_GUID. После успешного wait продолжите отдельным prepare с тем же приёмником, выключенным RESTORE_COPY и пустым RESTORE_GUID.')
         string(name: 'RESTORE_GUID', defaultValue: '',
                description: 'Только для wait. Скопируйте GUID из журнала предыдущего запуска или файла restore-guid.txt. Пример формата 11111111-2222-4333-8444-555555555555. Для prepare оставьте пустым.')
         string(name: 'WAIT_TIMEOUT_MINUTES', defaultValue: '120',

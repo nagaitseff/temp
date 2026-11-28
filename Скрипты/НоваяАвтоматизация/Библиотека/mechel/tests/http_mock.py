@@ -53,7 +53,9 @@ POST_CASES = {
     }, {"MaintenanceDisabled": True}),
     "Objects1C/TerminateProcess": ({"cluster": CLUSTER, "process": "test-process", "comment": COMMENT}, ""),
     "Objects1C/KillSession": ({"infobase": BASE, "session": 123, "timeout": 30, "comment": COMMENT}, True),
+    "Objects1C/KillAllSessionsAndConnections": ({"infobase": BASE, "timeout": 12.5, "comment": COMMENT}, True),
     "Objects1C/CacheReset": ({"infobase": BASE, "comment": COMMENT}, ""),
+    "Objects1C/Delete": ({"infobase": BASE, "comment": COMMENT}, True),
     "loading1c/new": ({
         "sourceinfobase": "SOURCE", "targetinfobase": "TARGET", "test": 1,
         "makecopy": True, "user": "Аналитик", "osname": r"DOMAIN\analyst",
@@ -144,7 +146,7 @@ def main() -> int:
     examples = here.parents[2] / "Скрипты" / "Примеры"
     with tempfile.TemporaryDirectory(prefix="mechel-agent-") as folder:
         agent = Path(folder)
-        library = agent / "lib" / "mechel2"
+        library = agent / "lib" / "mechel"
         for subdir in ("api", "src"):
             shutil.copytree(here.parent / subdir, library / subdir)
         installed_library = str(library.resolve())

@@ -75,7 +75,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mechel-restore-") as folder:
         agent = Path(folder)
         for part in ("api", "src"):
-            shutil.copytree(library / part, agent / "lib" / "mechel2" / part)
+            shutil.copytree(library / part, agent / "lib" / "mechel" / part)
         script = agent / "api" / "ВосстановитьИБ.os"
         script.parent.mkdir()
         shutil.copy2(here.parent / script.name, script)
