@@ -1,0 +1,20 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<opm-metadata xmlns="http://oscript.io/schemas/opm-metadata/1.0">
+    <name>precommit4onec</name>
+    <engine-version>1.9.2</engine-version>
+    <version>26.11.5</version>
+    <repo-address>https://github.com/bia-technologies/precommit4onec</repo-address>
+    <depends-on name="logos" dev="false" version="1.7.1"/>
+    <depends-on name="cmdline" dev="false" version="1.0.0"/>
+    <depends-on name="gitrunner" dev="false" version="1.8.0"/>
+    <depends-on name="v8runner" dev="false" version="1.13.1"/>
+    <depends-on name="v8unpack" dev="false" version="1.0.9"/>
+    <depends-on name="json" dev="false" version="1.1.2"/>
+    <depends-on name="tempfiles" dev="false" version="1.2.0"/>
+    <depends-on name="1bdd" dev="true" version="1.15.1"/>
+    <depends-on name="1testrunner" dev="true" version="1.9.2"/>
+    <depends-on name="asserts" dev="true" version="1.6.1"/>
+    <depends-on name="fs" dev="true" version="1.2.0"/>
+    <depends-on name="coverage" dev="true" version="0.6.1"/>
+    <executable name="precommit4onec">src/main.os</executable>
+</opm-metadata>

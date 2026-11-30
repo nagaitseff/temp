@@ -1,0 +1,21 @@
+infobase create: exit 0
+[INFO] Создание информационной базы...
+[INFO] Создание информационной базы успешно завершено
+
+config export: exit 0
+[INFO] Экспорт конфигурации в XML...
+[INFO] Экспорт конфигурации в XML успешно завершен
+
+config import: exit 0
+[INFO] Импорт конфигурации из XML...
+[INFO] Импорт конфигурации из XML успешно завершен
+
+config import: exit 0
+[INFO] Импорт конфигурации из XML...
+[INFO] Импорт конфигурации из XML успешно завершен
+
+config export: exit 0
+[INFO] Экспорт конфигурации в XML...
+[INFO] Экспорт конфигурации в XML успешно завершен
+
+PASS: independent ID collections accepted by platform; duplicate repaired; form imported/exported; IDs and DataPath preserved.
