@@ -123,11 +123,12 @@ class ScopeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(file.read_bytes(), original)
 
-    def test_no_scope_retains_previous_behavior(self):
+    def test_no_scope_uses_safe_defaults(self):
         del self.settings["ОбластьОбработки"]
         file = self.put("cf/CommonModules/Вендор/Ext/Module.bsl", method("Вендор", "\n"))
+        original = file.read_bytes()
         self.ok(self.run_rules(["УдалениеЛишнихКонцевыхПробелов"]))
-        self.assertNotIn(b"1;   ", file.read_bytes())
+        self.assertEqual(file.read_bytes(), original)
 
     def test_base_configuration_is_not_an_extension(self):
         self.put("cf/Configuration.xml", "<Properties><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode></Properties>")
