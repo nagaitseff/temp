@@ -173,6 +173,26 @@ boolean isBranchNameValid(String branch) {
         }
 }
 
+String normalizeInfobaseAddress(String input, String parameter) {
+    def address = input?.trim() ?: ''
+    if (address ==~ /(?is)^(Srvr|Ref)\s*=.*$/) {
+        def parsed = address.replaceFirst(
+            /(?i)^Srvr\s*=\s*"([^"\r\n|]+)"\s*;\s*Ref\s*=\s*"([^"\r\n|]+)"\s*;?$/, '$1|$2')
+        if (parsed == address) {
+            error('Проверьте ' + parameter + '. Формат строки 1С: Srvr="СЕРВЕР:ПОРТ";Ref="ИмяИБ".')
+        }
+        address = parsed
+    }
+    if (address.contains('|')) {
+        def parts = address.split(/\|/, -1).collect { it.trim() }
+        if (parts.size() != 2 || !parts[0] || !parts[1]) {
+            error('Проверьте ' + parameter + '. Укажите полный адрес в формате СЕРВЕР:ПОРТ|ИмяИБ.')
+        }
+        return parts.join('|')
+    }
+    return address
+}
+
 pipeline {
     agent { label "${params.LABEL}" }
 
@@ -186,15 +206,22 @@ pipeline {
         string(name: 'BRANCH_NAME', defaultValue: 'develop',
                description: 'Ветка ERP, из которой берутся fm_release.epf и исходники для выбранной сборки. Укажите, например, develop или hotfix/2.5.27.107. Пустое поле означает develop.')
         booleanParam(name: 'RESTORE_COPY', defaultValue: false,
-                     description: 'Включите, чтобы перед подготовкой заменить содержимое TARGET_INFOBASE копией SOURCE_INFOBASE. Для работы с уже существующей базой оставьте флажок снятым.')
+                     description: 'Включите, чтобы перед подготовкой заменить содержимое TARGET_INFOBASE копией выбранного источника. Для работы с уже существующей базой оставьте флажок снятым.')
+        choice(name: 'SOURCE_INFOBASE_PRESET', choices: [
+            'Ввести вручную',
+            'UKM-SAPP124:6541|ERP_UNION_NIGHTLY',
+            'UKM-SAPP150:1541|ERP_KGOK',
+            'UKM-SAPP148:1541|ERP_YU',
+            'UKM-SAPP163:1541|ERP_YKUZ'
+        ], description: 'Источник для RESTORE_COPY. Выберите базу из списка или оставьте «Ввести вручную» и заполните SOURCE_INFOBASE. Выбор базы из списка имеет приоритет.')
         string(name: 'SOURCE_INFOBASE', defaultValue: '',
-               description: 'Источник данных при RESTORE_COPY. Например, UKM-SAPP150:1541|ERP_KGOK. Однозначное имя ERP_KGOK тоже допустимо. Для подготовки без восстановления оставьте поле пустым.')
+               description: 'Ручной ввод для RESTORE_COPY. Примеры: UKM-SAPP124:6541|ERP_UNION_NIGHTLY или Srvr="UKM-SAPP124:6541";Ref="ERP_UNION_NIGHTLY". Однозначное имя ERP_KGOK тоже допустимо.')
         booleanParam(name: 'DIFF_COPY', defaultValue: false,
-                     description: 'При включённом RESTORE_COPY запросить свежую копию SOURCE_INFOBASE на момент выполнения заявки. С продуктивной базы оркестратор снимет временную дифференциальную копию, с других источников полную. При снятом DIFF_COPY используется уже доступная копия.')
+                     description: 'При включённом RESTORE_COPY запросить свежую копию выбранного источника. С продуктивной базы оркестратор снимет временную дифференциальную копию, с других источников полную. При снятом DIFF_COPY используется уже доступная копия.')
         string(name: 'TARGET_INFOBASE', defaultValue: '',
-               description: 'Полный адрес вашей тестовой базы, например UKM-SAPP145:6541|ERP_DEV_EXAMPLE. В каждом prepare база блокируется и fm_release.epf создаёт пользователей, даже при снятых флажках установки. RESTORE_COPY заменяет содержимое базы копией источника.')
+               description: 'Полный адрес вашей тестовой базы в формате СЕРВЕР:ПОРТ|ИмяИБ или Srvr="СЕРВЕР:ПОРТ";Ref="ИмяИБ". В каждом prepare база блокируется и fm_release.epf создаёт пользователей, даже при снятых флажках установки. RESTORE_COPY заменяет содержимое базы копией источника.')
         booleanParam(name: 'CONFIRM_TARGET', defaultValue: false,
-                     description: 'Обязательно при RESTORE_COPY. Сверьте SOURCE_INFOBASE и TARGET_INFOBASE и отметьте флажок, чтобы подтвердить замену содержимого тестовой базы.')
+                     description: 'Обязательно при RESTORE_COPY. Сверьте выбранный источник с TARGET_INFOBASE и отметьте флажок, чтобы подтвердить замену содержимого тестовой базы.')
         booleanParam(name: 'INSTALL_CF', defaultValue: true,
                      description: 'Собрать 1Cv8.cf из выбранной ветки и обновить основную конфигурацию TARGET_INFOBASE. Снимите, если нужна только установка расширения Mechel.')
         booleanParam(name: 'INSTALL_MECHEL', defaultValue: true,
@@ -292,14 +319,14 @@ pipeline {
                     def setupToolkit = params.SETUP_TOOLKIT != false
                     def update = params.RUN_MONOPOLY_UPDATE != false
                     def build = installCF || installMechel
-                    def target = params.TARGET_INFOBASE?.trim()
+                    def target = normalizeInfobaseAddress(params.TARGET_INFOBASE, 'TARGET_INFOBASE')
                     def branch = params.BRANCH_NAME?.trim() ?: 'develop'
                     def enterpriseUser = params.ENTERPRISE_USER?.trim()
                     if (!target) {
                         error('Укажите полный адрес тестовой базы в TARGET_INFOBASE.')
                     }
                     if (restoreCopy && !params.CONFIRM_TARGET) {
-                        error('При RESTORE_COPY сверьте SOURCE_INFOBASE и TARGET_INFOBASE и отметьте CONFIRM_TARGET.')
+                        error('При RESTORE_COPY сверьте выбранный источник и TARGET_INFOBASE и отметьте CONFIRM_TARGET.')
                     }
                     if (!isBranchNameValid(branch)) {
                         error('Укажите корректное имя ветки в BRANCH_NAME, например hotfix/2.5.27.107.')
@@ -327,9 +354,15 @@ pipeline {
                     env.MECHEL_RUN_DIR = "mechel-restore/${env.BUILD_NUMBER}"
                     currentBuild.description = "Подготовка ${target}"
                     if (restoreCopy) {
-                        def source = params.SOURCE_INFOBASE?.trim()
-                        if (!source || source.equalsIgnoreCase(target)) {
-                            error('Укажите разные SOURCE_INFOBASE и TARGET_INFOBASE.')
+                        def preset = params.SOURCE_INFOBASE_PRESET?.trim()
+                        def usePreset = preset && preset != 'Ввести вручную'
+                        def sourceParameter = usePreset ? 'SOURCE_INFOBASE_PRESET' : 'SOURCE_INFOBASE'
+                        def source = normalizeInfobaseAddress(usePreset ? preset : params.SOURCE_INFOBASE, sourceParameter)
+                        if (!source) {
+                            error('Выберите источник в SOURCE_INFOBASE_PRESET или заполните SOURCE_INFOBASE.')
+                        }
+                        if (source.equalsIgnoreCase(target)) {
+                            error('Источник и приёмник совпадают. Укажите разные базы.')
                         }
                         env.MECHEL_RESTORE_SOURCE = source
                         def freshCopy = params.DIFF_COPY == true
