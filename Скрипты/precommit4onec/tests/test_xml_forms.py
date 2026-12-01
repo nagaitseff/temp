@@ -198,6 +198,49 @@ class XMLFormTests(unittest.TestCase):
         self.assertEqual(before, base.read_bytes())
         self.assertIn(b'<name>Our</name><id>18</id>', file.read_bytes())
 
+    def test_additional_columns_belong_to_their_table(self):
+        extra = ('<Attributes><Attribute name="Объект" id="1"><Columns>'
+                 '<AdditionalColumns table="Объект.Материалы"><Column name="ТипНоменклатуры" id="1"/></AdditionalColumns>'
+                 '<AdditionalColumns table="Объект.Мечел_Комиссия"><Column name="ТипНоменклатуры" id="1"/></AdditionalColumns>'
+                 '</Columns></Attribute></Attributes>')
+        file = self.put(form(field('Мечел_Field', 1), extra))
+        before = file.read_bytes()
+        self.run_rule()
+        self.assertEqual(file.read_bytes(), before)
+
+    def test_conflict_reports_both_lines_paths_and_base_context(self):
+        base = '<BaseForm>\n<Attributes>\n<Attribute name="A" id="1000001"/>\n<Attribute name="B" id="1000001"/>\n</Attributes>\n</BaseForm>'
+        source = form(field('Мечел_Field', 1), base=base, newline='\r\n')
+        file = self.put(source)
+        result = self.run_rule(ok=False)
+        html = (self.fixture.repo/'precommit4onec-report.html').read_text(encoding='utf-8')
+        for name in ['A', 'B']:
+            line = next(i for i, s in enumerate(source.splitlines(), 1) if f'name="{name}"' in s)
+            self.assertIn(f'строка {line}, столбец 1', result.stdout)
+            self.assertIn(f"/BaseForm/Attributes/Attribute[@name='{name}']", result.stdout)
+            self.assertIn(f'строка {line}', html)
+        self.assertIn('снимок BaseForm', result.stdout)
+        self.assertEqual(file.read_bytes(), codecs.BOM_UTF8+source.encode())
+
+    def test_additional_column_collision_is_repaired_only_in_same_table(self):
+        extra = ('<Attributes><Attribute name="Data" id="1"><Columns>'
+                 '<AdditionalColumns table="Data.One"><Column name="Vendor" id="1"/><Column name="Мечел_Own" id="1"/></AdditionalColumns>'
+                 '<AdditionalColumns table="Data.Two"><Column name="Vendor" id="1"/></AdditionalColumns>'
+                 '</Columns></Attribute></Attributes>')
+        source = form(field('Мечел_Field', 1), extra)
+        file = self.put(source)
+        self.run_rule()
+        self.assertEqual(file.read_bytes(), codecs.BOM_UTF8+source.replace('name="Мечел_Own" id="1"', 'name="Мечел_Own" id="2"').encode())
+
+    def test_user_order_form_is_byte_identical(self):
+        original = scope.ROOT.parent/'Form.xml'
+        if not original.exists():
+            self.skipTest('User sample not available')
+        file = self.put(original.read_text(encoding='utf-8-sig'))
+        file.write_bytes(original.read_bytes())
+        self.run_rule()
+        self.assertEqual(file.read_bytes(), original.read_bytes())
+
     def test_real_exported_forms_are_byte_identical(self):
         root = Path('C:/erp/repo/temp/Константы/src/cf')
         forms = list(root.rglob('Form.xml'))
