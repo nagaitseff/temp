@@ -117,6 +117,40 @@ class ScopeTests(unittest.TestCase):
         result = self.run_rules()
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(file.read_bytes(), original)
+        self.assertEqual(result.stdout.count('[РазборBSL]'), 1, result.stdout)
+        self.ok(self.run_rules(["КорректировкаXMLФорм"]))
+
+    def test_multiline_header_and_change_and_validate_query(self):
+        protected = ('&ИзменениеИКонтроль("Old")\r\nПроцедура Old()\r\n'
+                     '    Запрос = "ВЫБРАТЬ 1\r\n#Удаление\r\n    |ИЗ А";\r\n#КонецУдаления\r\n'
+                     '#Вставка\r\n    |ИЗ Б";\r\n#КонецВставки\r\nКонецПроцедуры\r\n')
+        file = self.put("cfe/Расш/CommonModules/Модуль/Ext/Module.bsl",
+                        protected + "Функция Новая\r\n    (Параметр) Экспорт\r\n"
+                                    "    Возврат Параметр;   \r\nКонецФункции\r\n")
+        english = (protected.replace("ИзменениеИКонтроль", "ChangeAndValidate")
+                   .replace("#Удаление", "#Delete").replace("#КонецУдаления", "#EndDelete")
+                   .replace("#Вставка", "#Insert").replace("#КонецВставки", "#EndInsert"))
+        english_file = self.put("cfe/Расш/CommonModules/English/Ext/Module.bsl", english)
+        self.ok(self.run_rules(["УдалениеЛишнихКонцевыхПробелов", "КорректировкаXMLФорм"]))
+        self.assertTrue(file.read_bytes().startswith(protected.encode()))
+        self.assertIn("Возврат Параметр;\r\n".encode(), file.read_bytes())
+        self.assertEqual(english_file.read_bytes(), english.encode())
+
+    def test_edit_directives_are_method_local_and_regions_can_nest_outside(self):
+        prefix = "#Область Внешняя\r\n#Область Внутренняя\r\n"
+        method_text = "Процедура Новая()\r\nКонецПроцедуры\r\n"
+        suffix = "#КонецОбласти\r\n#КонецОбласти\r\n"
+        path = "cfe/Расш/CommonModules/Модуль/Ext/Module.bsl"
+        rule = ["ПроверкаКорректностиОбластей"]
+        file = self.put(path, prefix + method_text + suffix)
+        self.ok(self.run_rules(rule))
+        for directives in ("#Вставка\r\n#КонецВставки\r\n", "#Delete\r\n#EndDelete\r\n"):
+            source = prefix + directives + method_text + suffix
+            self.put(path, source)
+            result = self.run_rules(rule)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("вне процедуры или функции BSL", result.stdout)
+            self.assertEqual(file.read_bytes(), source.encode())
 
     def test_invalid_prefix_fails_closed(self):
         self.settings["ОбластьОбработки"]["ПрефиксыСобственныхОбъектов"] = [""]

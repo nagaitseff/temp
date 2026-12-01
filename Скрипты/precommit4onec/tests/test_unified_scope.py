@@ -82,6 +82,32 @@ class UnifiedScopeTests(unittest.TestCase):
         names = [n.text for n in ET.fromstring(file.read_bytes()).findall('.//Catalog')]
         self.assertEqual(names, ['Мечел_A', 'Мечел_Z'])
 
+    def test_repeated_metadata_references_are_removed_in_both_formats(self):
+        cases = {
+            'cf/Configuration.xml': (
+                '<Configuration><ChildObjects><Catalog>Мечел_A</Catalog>'
+                '<Document>Мечел_A</Document><!-- keep --><Catalog>Мечел_A</Catalog>'
+                '<Catalog>Мечел_B</Catalog></ChildObjects></Configuration>',
+                '<Catalog>Мечел_A</Catalog>',
+            ),
+            'cf/Configuration.mdo': (
+                '<mdclass:Configuration xmlns:mdclass="http://g5.v8.1c.ru/v8/dt/metadata/mdclass">'
+                '<catalogs>Catalog.Мечел_A</catalogs>\r\n<documents>Document.Мечел_A</documents>'
+                '<!-- keep --><catalogs>Catalog.Мечел_A</catalogs><catalogs>Catalog.Мечел_B</catalogs>'
+                '</mdclass:Configuration>',
+                '<catalogs>Catalog.Мечел_A</catalogs>',
+            ),
+        }
+        for path, (source, duplicate) in cases.items():
+            with self.subTest(path=path):
+                file = self.put(source, path)
+                self.run_rules(['УдалениеДублейМетаданных'])
+                head, tail = source.rsplit(duplicate, 1)
+                expected = codecs.BOM_UTF8 + (head + tail).encode()
+                self.assertEqual(file.read_bytes(), expected)
+                self.run_rules(['УдалениеДублейМетаданных'])
+                self.assertEqual(file.read_bytes(), expected)
+
     def test_role_sorting_with_owned_reference(self):
         def obj(name):
             return f'\n  <object>\n    <name>Catalog.{name}</name>\n    <right>\n      <name>Read</name>\n      <value>true</value>\n    </right>\n  </object>'

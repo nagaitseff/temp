@@ -109,6 +109,30 @@ class XMLFormTests(unittest.TestCase):
         self.run_rule(ok=False)
         self.assertEqual(before, file.read_bytes())
 
+    def test_distinct_current_ids_make_snapshot_collision_a_warning(self):
+        def group(group_id, table_id):
+            return (f'<UsualGroup name="Parent" id="{group_id}"><ChildItems>'
+                    f'<Table name="Details" id="{table_id}"/></ChildItems></UsualGroup>')
+        base = '<BaseForm><ChildItems>' + group(3000, 3000) + '</ChildItems></BaseForm>'
+        file = self.put(form(group(2128, 2149), base=base), 'cf/Documents/Vendor/Forms/Мечел_Form/Ext/Form.xml')
+        before = file.read_bytes()
+        result = self.run_rule()
+        self.assertEqual(before, file.read_bytes())
+        self.assertIn('База|Элементы|3000', result.stdout)
+        html = (self.fixture.repo / 'precommit4onec-report.html').read_text(encoding='utf-8')
+        self.assertIn('entry warning', html)
+        self.assertNotIn('entry error', html)
+
+    def test_equivalent_snapshot_attributes_with_different_ids_warn(self):
+        first = '<Attribute name="Объект" id="1000001"><MainAttribute>true</MainAttribute></Attribute>'
+        current = first.replace('1000001', '1000034')
+        base = '<BaseForm><Attributes>' + first + current + '</Attributes></BaseForm>'
+        file = self.put(form(field('Мечел_Own', 1), '<Attributes>' + current + '</Attributes>', base=base))
+        before = file.read_bytes()
+        result = self.run_rule()
+        self.assertIn('В снимке реквизиты отличаются только ID', result.stdout)
+        self.assertEqual(before, file.read_bytes())
+
     def test_moved_borrowed_item_retains_vendor_identity(self):
         base = '<BaseForm><ChildItems>' + field('Vendor', 17) + '</ChildItems></BaseForm>'
         items = '<UsualGroup name="Мечел_Group" id="4"><ChildItems>' + field('Vendor', 17) + '</ChildItems></UsualGroup>' + field('Custom', 17)
