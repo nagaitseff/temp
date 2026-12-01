@@ -222,8 +222,8 @@ class HTMLReportTests(unittest.TestCase):
     def test_normal_indented_literal_is_not_reported_as_excluded_query(self):
         self.put('Процедура Test()\n\tСообщить("'+'x'*150+'");\nКонецПроцедуры')
         log = self.run_rules([LENGTH])
-        self.assertNotIn('При измерении исключён текст запроса', log)
-        self.assertNotIn('При измерении исключён текст запроса', self.report())
+        self.assertNotIn('При измерении исключен текст запроса', log)
+        self.assertNotIn('При измерении исключен текст запроса', self.report())
 
 
 if __name__ == '__main__':

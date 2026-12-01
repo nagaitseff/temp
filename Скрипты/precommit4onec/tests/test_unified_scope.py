@@ -182,12 +182,12 @@ class UnifiedScopeTests(unittest.TestCase):
         self.git('add', 'src')
         self.git('commit', '-qm', 'fixtures')
         deleted.unlink()
-        modified.write_bytes(modified.read_bytes().replace('//старый'.encode(), '//изменённый'.encode()))
+        modified.write_bytes(modified.read_bytes().replace('//старый'.encode(), '//измененный'.encode()))
         added = self.put('Процедура New()\n//новый\nКонецПроцедуры', 'cf/CommonModules/Мечел_Added/Ext/Module.bsl')
         self.git('add', '-A', 'src')
         self.run_rules([COMMENT, 'ПроверкаДлиныСтрок'], command='precommit')
         self.assertFalse(deleted.exists())
-        for file, expected in [(modified, '// изменённый'), (added, '// новый')]:
+        for file, expected in [(modified, '// измененный'), (added, '// новый')]:
             self.assertIn(expected.encode(), file.read_bytes())
             rel = file.relative_to(self.f.repo).as_posix()
             self.assertEqual(subprocess.check_output(['git', '-C', str(self.f.repo), 'show', ':' + rel]), file.read_bytes())
@@ -275,7 +275,7 @@ class UnifiedScopeTests(unittest.TestCase):
         vendor = 'Процедура Vendor()\n//вендор\nКонецПроцедуры\n'
         own = 'Процедура юк_Own()\n//наш\nКонецПроцедуры'
         file = self.put(vendor + own, 'cf/CommonModules/Vendor/Ext/Module.bsl')
-        protected = '&ИзменениеИКонтроль("Old")\nПроцедура Old()\n//защищённый\nКонецПроцедуры\n'
+        protected = '&ИзменениеИКонтроль("Old")\nПроцедура Old()\n//защищенный\nКонецПроцедуры\n'
         ext = self.put(protected + 'Процедура New()\n//новый\nКонецПроцедуры', 'cfe/Ext/CommonModules/Module/Ext/Module.bsl')
         self.run_rules([COMMENT])
         self.assertEqual(file.read_bytes(), codecs.BOM_UTF8 + (vendor + own.replace('//наш', '// наш')).encode())

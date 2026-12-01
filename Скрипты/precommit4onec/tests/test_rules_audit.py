@@ -22,8 +22,21 @@ class RulesAuditTests(unittest.TestCase):
     def test_all_builtins_load_even_if_currently_disabled(self):
         (self.f.repo / 'src').mkdir()
         rules = [p.stem for p in (scope.ROOT/'src/СценарииОбработки').glob('*.os') if p.stem != 'ШаблонСценария']
-        self.assertEqual(len(rules), 24)
+        self.assertEqual(len(rules), 26)
         self.run_rules(rules)
+
+    def test_letter_replacement_preserves_case_scope_and_line_endings(self):
+        protected = '&ИзменениеИКонтроль("Old")\r\nПроцедура Old()\r\n// защищ\u0451нный\r\nКонецПроцедуры\r\n'
+        own = ('#Область Отч\u0451т\r\nПроцедура Мечел_П\u0451тр()\r\n'
+               '    // \u0401лка\r\n    Имя = "квартал\u0451м";\r\nКонецПроцедуры\r\n#КонецОбласти\r\n')
+        file = self.put(protected + own, 'cfe/Ext/CommonModules/Module/Ext/Module.bsl')
+        before = file.read_bytes()
+        result = self.run_rules(['ЗаменаБуквыСДвумяТочками'])
+        expected = own.replace('\u0451', 'е').replace('\u0401', 'Е')
+        self.assertEqual(file.read_bytes(), before[:-len(own.encode())] + expected.encode())
+        self.assertIn('выполнено 4 замен', result.stdout)
+        result = self.run_rules(['ЗаменаБуквыСДвумяТочками'])
+        self.assertNotIn('выполнено 4 замен', result.stdout)
 
     def test_length_boundary_and_tabs(self):
         file = self.put('Процедура Test()\n//' + 'x'*118 + '\nКонецПроцедуры')

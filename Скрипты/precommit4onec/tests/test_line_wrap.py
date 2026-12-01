@@ -7,6 +7,7 @@ import test_bsl_scope as scope
 WRAP = 'АвтоматическийПереносСтрок'
 LENGTH = 'ПроверкаДлиныСтрок'
 BREAKS = 'ПроверкаПереносаВыражений'
+SPACING = 'ПробелыВВыражениях'
 
 
 class LineWrapTests(unittest.TestCase):
@@ -144,6 +145,49 @@ class LineWrapTests(unittest.TestCase):
         self.assert_width(file)
         self.assertEqual(file.read_bytes().count(b"'20261201'"), 12)
         self.assertIn(b'-1 + +2;', file.read_bytes())
+
+    def test_expression_spaces_preserve_native_execution(self):
+        source = (
+            'Перем Первая,Вторая,Третья;\n'
+            'Функция Расчет(А ,Б=2,В=3)\n    Возврат А+Б*(-В);\nКонецФункции\n'
+            'Первая=Расчет(+5,,-2);\n'
+            'Вторая="a,b+c"+"; " // внутри комментария A+B,C\n'
+            '    +Строка(Первая);\n'
+            'Третья=?(Первая>=8 И(Первая<>10),100/2-1,-2);\n'
+            'ТекстЗапроса="ВЫБРАТЬ A,B+10\n|ИЗ X,Y";\n'
+            'Сообщить(Вторая+Строка(Третья)+ТекстЗапроса);'
+        )
+        file = self.put(source)
+        output = self.execute(file)
+        self.run_rules([SPACING])
+        edited = file.read_text(encoding='utf-8-sig')
+        for expected in (
+            'Перем Первая, Вторая, Третья;',
+            'Функция Расчет(А, Б = 2, В = 3)',
+            'Возврат А + Б * (-В);',
+            'Первая = Расчет(+5,, -2);',
+            'Вторая = "a,b+c" + "; " // внутри комментария A+B,C\n    + Строка(Первая);',
+            'Третья = ?(Первая >= 8 И (Первая <> 10), 100 / 2 - 1, -2);',
+            '"ВЫБРАТЬ A,B+10\n|ИЗ X,Y"',
+        ):
+            self.assertIn(expected, edited)
+        self.assertEqual(self.execute(file), output)
+        saved = file.read_bytes()
+        self.run_rules([SPACING])
+        self.assertEqual(file.read_bytes(), saved)
+
+    def test_spacing_runs_before_wrap_in_allowed_methods(self):
+        protected = ('&ИзменениеИКонтроль("Old")\r\nПроцедура Old()\r\n'
+                     'Результат=А+Б;\r\nКонецПроцедуры\r\n')
+        value = '"'+ 'а'*55 + '"'
+        active = 'Процедура Новая()\r\nРезультат='+ '+'.join([value]*4) +';\r\nКонецПроцедуры'
+        file = self.put(protected + active, 'cfe/Ext/CommonModules/Module/Ext/Module.bsl')
+        self.run_rules([WRAP, LENGTH, SPACING])
+        text = file.read_bytes()
+        self.assertTrue(text.startswith(codecs.BOM_UTF8 + protected.encode()))
+        self.assertIn(b'\r\n\t+ "', text)
+        self.assertNotIn(b'\n', text.replace(b'\r\n', b''))
+        self.assert_width(file)
 
     def test_multiline_non_query_string_is_never_rewritten(self):
         literal = 'Текст = "Начало\n|Строка '+ 'длинный текст '*20 +'\n|Конец";'
