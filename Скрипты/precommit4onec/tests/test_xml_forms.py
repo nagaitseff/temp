@@ -1,6 +1,7 @@
 """Regression tests for form identity repair, with real XML namespaces and exact bytes."""
 from pathlib import Path
 import codecs
+import re
 import unittest
 import xml.etree.ElementTree as ET
 import test_bsl_scope as scope
@@ -93,11 +94,13 @@ class XMLFormTests(unittest.TestCase):
         self.assertEqual(self.ids(file), {'Vendor': 17, 'Custom': 18})
         self.assertIn(base.encode(), file.read_bytes())
 
-    def test_restore_base_identity_and_resolve_new_collision(self):
+    def test_current_identity_is_not_restored_from_snapshot_by_name(self):
         base = '<BaseForm><ChildItems>' + field('Vendor', 17) + '</ChildItems></BaseForm>'
         file = self.put(form(field('Vendor', 18) + field('Custom', 17), base=base), 'cf/CommonForms/Мечел_Form/Ext/Form.xml')
+        before = file.read_bytes()
         self.run_rule()
-        self.assertEqual(self.ids(file), {'Vendor': 17, 'Custom': 19})
+        self.assertEqual(self.ids(file), {'Vendor': 18, 'Custom': 17})
+        self.assertEqual(file.read_bytes(), before)
 
     def test_invalid_base_duplicate_aborts(self):
         base = '<BaseForm><ChildItems>' + field('Vendor', 17) + field('Other', 17) + '</ChildItems></BaseForm>'
@@ -240,6 +243,61 @@ class XMLFormTests(unittest.TestCase):
         file.write_bytes(original.read_bytes())
         self.run_rule()
         self.assertEqual(file.read_bytes(), original.read_bytes())
+
+    def test_identical_base_subtrees_warn_without_rewriting_snapshot(self):
+        item = '<Attribute name="Data" id="17"><Columns><Column name="One" id="1"/></Columns></Attribute>'
+        base = '<BaseForm><Attributes>'+item+item+'</Attributes></BaseForm>'
+        file = self.put(form(field('Мечел_Own', 1), base=base))
+        before = file.read_bytes()
+        result = self.run_rule()
+        self.assertIn('точные копии', result.stdout)
+        self.assertEqual(file.read_bytes(), before)
+        html = (self.fixture.repo/'precommit4onec-report.html').read_text(encoding='utf-8')
+        self.assertIn('entry warning', html)
+        self.assertNotIn('entry error', html)
+
+    def test_different_base_properties_still_fail(self):
+        base = '<BaseForm><Attributes><Attribute name="Data" id="17"><Title>A</Title></Attribute><Attribute name="Data" id="17"><Title>B</Title></Attribute></Attributes></BaseForm>'
+        file = self.put(form(field('Мечел_Own', 1), base=base))
+        before = file.read_bytes()
+        self.run_rule(ok=False)
+        self.assertEqual(file.read_bytes(), before)
+
+    def test_current_type_and_id_are_not_replaced_by_snapshot(self):
+        base = '<BaseForm><ChildItems><LabelField name="Vendor" id="17"/></ChildItems></BaseForm>'
+        file = self.put(form(field('Vendor', 18), base=base))
+        before = file.read_bytes()
+        self.run_rule()
+        self.assertEqual(file.read_bytes(), before)
+
+    def test_identical_base_does_not_prevent_current_collision_repair(self):
+        item = field('Vendor', 17)
+        base = '<BaseForm><ChildItems>'+item+item+'</ChildItems></BaseForm>'
+        file = self.put(form(field('Vendor', 17)+field('Мечел_Own', 17), base=base))
+        before = file.read_bytes()
+        self.run_rule()
+        self.assertEqual(file.read_bytes(), before.replace('name="Мечел_Own" id="17"'.encode(), 'name="Мечел_Own" id="18"'.encode()))
+        self.run_rule()
+        self.assertEqual(self.ids(file), {'Vendor':17,'Мечел_Own':18})
+
+    def test_user_extension_preserves_base_and_changes_only_conflicting_ids(self):
+        original = scope.ROOT.parent/'ФормаРасш/Form.xml'
+        if not original.exists():
+            self.skipTest('User extension sample not available')
+        file = self.put('', 'cfe/Mechel/Documents/Vendor/Forms/Form/Ext/Form.xml')
+        before = original.read_bytes()
+        file.write_bytes(before)
+        self.run_rule()
+        after = file.read_bytes()
+        self.assertNotEqual(before, after)
+        self.assertEqual(before[before.index(b'<BaseForm '):], after[after.index(b'<BaseForm '):])
+        self.assertEqual(re.sub(rb' id="[0-9]+"', b' id="ID"',before), re.sub(rb' id="[0-9]+"', b' id="ID"',after))
+        tree = ET.fromstring(after)
+        nodes = tree.find(f'{{{NS}}}ChildItems').iter()
+        ids = [n.attrib['id'] for n in nodes if 'id' in n.attrib and 'name' in n.attrib]
+        self.assertEqual(len(ids),len(set(ids)))
+        self.run_rule()
+        self.assertEqual(after,file.read_bytes())
 
     def test_real_exported_forms_are_byte_identical(self):
         root = Path('C:/erp/repo/temp/Константы/src/cf')
