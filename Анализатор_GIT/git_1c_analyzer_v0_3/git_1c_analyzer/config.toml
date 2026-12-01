@@ -1,0 +1,22 @@
+# Используйте прямые слеши в путях даже на Windows.
+[repository]
+path = "C:/REP/erp"
+source_branch = "develop"
+target_branch = "master"
+
+[paths]
+configuration = "src/cf"
+extensions = "src/cfe"
+
+[work]
+patterns = ["feature/{number}", "fix/{number}"]
+# Формат GitLab: Merge branch 'feature/5029' into 'develop'
+# При необходимости укажите work.merge_regex с именованной группой (?P<branch>...)
+# Для нестандартного заголовка релизного коммита задайте master_work_regex с группой (?P<number>...).
+
+[analysis]
+only_merge_commits = true  # true: только merge; false: также обычные
+history_months = 3         # Только 1, 2 или 3 календарных месяца
+
+[reports]
+directory = "reports"
