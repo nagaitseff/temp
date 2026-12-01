@@ -22,7 +22,7 @@ class RulesAuditTests(unittest.TestCase):
     def test_all_builtins_load_even_if_currently_disabled(self):
         (self.f.repo / 'src').mkdir()
         rules = [p.stem for p in (scope.ROOT/'src/СценарииОбработки').glob('*.os') if p.stem != 'ШаблонСценария']
-        self.assertEqual(len(rules), 23)
+        self.assertEqual(len(rules), 24)
         self.run_rules(rules)
 
     def test_length_boundary_and_tabs(self):
