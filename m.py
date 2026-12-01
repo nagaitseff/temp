@@ -2,6 +2,7 @@
 
 import argparse
 import ctypes
+import random
 import sys
 import time
 from ctypes import wintypes
@@ -9,6 +10,7 @@ from ctypes import wintypes
 
 DURATION = 8 * 60 * 60
 IDLE_MIN = 30
+IDLE_MAX = 110
 CHECK_INTERVAL = 0.5
 RETRY_INTERVAL = 5
 SM_REMOTESESSION = 0x1000
@@ -156,27 +158,35 @@ def test_move(win_input):
 def run(win_input):
     deadline = time.monotonic() + DURATION
     next_attempt = 0
+    idle_target = random.randint(IDLE_MIN, IDLE_MAX)
     last_status = ""
     moves = 0
     print("Старт на 8 часов. Ctrl+C для остановки.", flush=True)
     try:
-        while time.monotonic() < deadline:
-            now = time.monotonic()
+        while (now := time.monotonic()) < deadline:
             idle = win_input.idle_seconds()
-            if now >= next_attempt and idle >= IDLE_MIN:
-                moved, message = win_input.move()
-                if moved:
-                    moves += 1
-                    next_attempt = now + IDLE_MIN
-                    last_status = ""
-                    print(f"{time.strftime('%H:%M:%S')} Простой {idle:.1f} с. Движение принято.",
-                          flush=True)
-                else:
-                    next_attempt = now + RETRY_INTERVAL
-                    if message != last_status:
-                        print(message, flush=True)
-                        last_status = message
-            time.sleep(CHECK_INTERVAL)
+            wait = max(idle_target - idle, next_attempt - now)
+            if wait > 0:
+                time.sleep(min(CHECK_INTERVAL, wait, deadline - now))
+                continue
+
+            moved, message = win_input.move()
+            if moved:
+                moves += 1
+                idle_target = random.randint(IDLE_MIN, IDLE_MAX)
+                # Учитываем своё движение, даже если Windows не сбросит счётчик простоя.
+                next_attempt = time.monotonic() + idle_target
+                last_status = ""
+                print(
+                    f"{time.strftime('%H:%M:%S')} Простой {idle:.1f} с. "
+                    f"Движение принято. Следующий интервал {idle_target} с.",
+                    flush=True,
+                )
+            else:
+                next_attempt = now + RETRY_INTERVAL
+                if message != last_status:
+                    print(message, flush=True)
+                    last_status = message
     except KeyboardInterrupt:
         pass
     print(f"Стоп. Движений: {moves}.")
