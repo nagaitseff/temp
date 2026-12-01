@@ -204,7 +204,7 @@ pipeline {
 
     parameters {
         string(name: 'BRANCH_NAME', defaultValue: 'develop',
-               description: 'Ветка ERP, из которой берутся fm_release.epf и исходники для выбранной сборки. Укажите, например, develop или hotfix/2.5.27.107. Пустое поле означает develop.')
+               description: 'Ветка ERP для сборки CF/CFE или получения fm_release.epf при CREATE_USERS. Укажите, например, develop или hotfix/2.5.27.107. Пустое поле означает develop.')
         booleanParam(name: 'RESTORE_COPY', defaultValue: false,
                      description: 'Включите, чтобы перед подготовкой заменить содержимое TARGET_INFOBASE копией выбранного источника. Для работы с уже существующей базой оставьте флажок снятым.')
         choice(name: 'SOURCE_INFOBASE_PRESET', choices: [
@@ -219,9 +219,11 @@ pipeline {
         booleanParam(name: 'DIFF_COPY', defaultValue: false,
                      description: 'При включённом RESTORE_COPY запросить свежую копию выбранного источника. С продуктивной базы оркестратор снимет временную дифференциальную копию, с других источников полную. При снятом DIFF_COPY используется уже доступная копия.')
         string(name: 'TARGET_INFOBASE', defaultValue: '',
-               description: 'Полный адрес вашей тестовой базы в формате СЕРВЕР:ПОРТ|ИмяИБ или Srvr="СЕРВЕР:ПОРТ";Ref="ИмяИБ". В каждом prepare база блокируется и fm_release.epf создаёт пользователей, даже при снятых флажках установки. RESTORE_COPY заменяет содержимое базы копией источника.')
+               description: 'Полный адрес вашей тестовой базы в формате СЕРВЕР:ПОРТ|ИмяИБ или Srvr="СЕРВЕР:ПОРТ";Ref="ИмяИБ". При подготовке Jenkins временно блокирует вход. RESTORE_COPY заменяет содержимое базы копией источника.')
         booleanParam(name: 'CONFIRM_TARGET', defaultValue: false,
                      description: 'Обязательно при RESTORE_COPY. Сверьте выбранный источник с TARGET_INFOBASE и отметьте флажок, чтобы подтвердить замену содержимого тестовой базы.')
+        booleanParam(name: 'CREATE_USERS', defaultValue: true,
+                     description: 'Запустить fm_release.epf для создания пользователей Разработчик и Аналитик. Снимите, если нужные пользователи уже есть в базе или в восстанавливаемой копии.')
         booleanParam(name: 'INSTALL_CF', defaultValue: true,
                      description: 'Собрать 1Cv8.cf из выбранной ветки и обновить основную конфигурацию TARGET_INFOBASE. Снимите, если нужна только установка расширения Mechel.')
         booleanParam(name: 'INSTALL_MECHEL', defaultValue: true,
@@ -328,7 +330,7 @@ pipeline {
                     if (restoreCopy && !params.CONFIRM_TARGET) {
                         error('При RESTORE_COPY сверьте выбранный источник и TARGET_INFOBASE и отметьте CONFIRM_TARGET.')
                     }
-                    if (!isBranchNameValid(branch)) {
+                    if ((build || params.CREATE_USERS != false) && !isBranchNameValid(branch)) {
                         error('Укажите корректное имя ветки в BRANCH_NAME, например hotfix/2.5.27.107.')
                     }
                     if (!enterpriseUser || !params.ENTERPRISE_PASSWORD) {
@@ -382,12 +384,14 @@ pipeline {
 
         stage('Обновление репозитория') {
             when {
-                expression { env.MECHEL_RESTORE_MODE != 'wait' }
+                expression { env.MECHEL_RESTORE_MODE != 'wait' && (env.MECHEL_BUILD_SELECTION || params.CREATE_USERS != false) }
             }
             steps {
                 script {
                     updateErpCheckout()
-                    runEnterpriseScript('check', 'Проверить fm_release.epf из выбранной ветки')
+                    if (params.CREATE_USERS != false) {
+                        runEnterpriseScript('check', 'Проверить fm_release.epf из выбранной ветки')
+                    }
                 }
             }
         }
@@ -459,6 +463,9 @@ pipeline {
                 }
 
                 stage('Создание пользователей Аналитик и Разработчик') {
+                    when {
+                        expression { params.CREATE_USERS != false }
+                    }
                     options {
                         timeout(time: 30, unit: 'MINUTES')
                     }
