@@ -25,6 +25,9 @@ class ScopeTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.cfg = json.loads((ROOT / "v8config.json").read_text(encoding="utf-8-sig"))
         self.settings = self.cfg["Precommt4onecСценарии"]
+        # Existing diagnostic regressions intentionally exercise the opt-in strict mode.
+        self.settings['НастройкиСценариев']['ПроверкаДлиныСтрок']['ПрерыватьКоммит'] = True
+        self.settings['НастройкиСценариев']['ПроверкаПереносаВыражений']['ПрерыватьКоммит'] = True
         self.settings["ГлобальныеСценарии"] = [r + ".os" for r in RULES]
 
     def put(self, path, text, bom=False):

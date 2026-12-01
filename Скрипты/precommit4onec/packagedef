@@ -31,5 +31,7 @@
     .ВключитьФайл("tests/test_rules_audit.py")
     .ВключитьФайл("tests/test_unified_scope.py")
     .ВключитьФайл("tests/test_diagnostics.py")
+    .ВключитьФайл("tests/test_line_wrap.py")
+    .ВключитьФайл("tests/test_html_report.py")
     .ВключитьФайл("tests/check_platform_forms.py")
     .ИсполняемыйФайл("src/main.os", "precommit4onec");

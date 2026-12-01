@@ -2,7 +2,7 @@
 <opm-metadata xmlns="http://oscript.io/schemas/opm-metadata/1.0">
     <name>precommit4onec</name>
     <engine-version>1.9.2</engine-version>
-    <version>26.11.6</version>
+    <version>26.12.1</version>
     <repo-address>https://github.com/bia-technologies/precommit4onec</repo-address>
     <depends-on name="logos" dev="false" version="1.7.1"/>
     <depends-on name="cmdline" dev="false" version="1.0.0"/>
