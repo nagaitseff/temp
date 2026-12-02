@@ -141,6 +141,12 @@ def updateErpCheckout() {
     dir(env.MECHEL_ERP_DIR) {
         def operation = fileExists('.git') ? 'Обновление сохранённого клона' : 'Первичное получение репозитория'
         echo "${operation}. Ветка ${branch}, каталог ${pwd()}."
+        bat label: 'Включить длинные пути для клона ERP', script: '''@echo off
+if not exist .git (
+    git init --quiet || exit /b 1
+)
+git config --local core.longpaths true
+'''
         def revision = checkout(
             changelog: false,
             poll: false,

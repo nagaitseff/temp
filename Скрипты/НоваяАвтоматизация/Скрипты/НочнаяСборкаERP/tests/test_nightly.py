@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 
 
 def verify_bundles(run, scripts, agent):
@@ -39,6 +40,9 @@ def verify_bundles(run, scripts, agent):
     draft_epf = agent / "draft.epf"
     draft_epf.write_bytes(b"first EPF")
     run(script, "publish", context | {"MECHEL_DRAFT_EPF_SOURCE": str(draft_epf)})
+    develop = share / "develop"
+    assert (develop / "1Cv8.cf").read_bytes() == b"first CF"
+    assert (develop / "Mechel.cfe").read_bytes() == b"first CFE"
     run(script, "publish", context, success=False)
 
     second = context | {"MECHEL_ARTIFACT_ID": "b" * 32}
@@ -47,7 +51,14 @@ def verify_bundles(run, scripts, agent):
     run(script, "publish", second, success=False)
     partial = share / "develop" / "nightly" / second["MECHEL_ARTIFACT_ID"]
     assert not (partial / "ready.txt").exists()
+    assert (develop / "1Cv8.cf").read_bytes() == b"first CF"
     run(script, "fetch", second, success=False)
+
+    third = context | {"MECHEL_ARTIFACT_ID": "c" * 32, "MECHEL_BUILD_SELECTION": "cf", "MECHEL_BUNDLE_POLICY": "mt"}
+    run(script, "publish", third)
+    assert (develop / "1Cv8.cf").read_bytes() == b"second CF"
+    assert (develop / "Mechel.cfe").read_bytes() == b"first CFE"
+    assert not list(develop.glob(".nightly-*.tmp"))
 
     receiver = agent / "receiver"
     receiver.mkdir()
@@ -55,7 +66,80 @@ def verify_bundles(run, scripts, agent):
     assert (receiver / "1Cv8.cf").read_bytes() == b"first CF"
     assert (receiver / "Mechel.cfe").read_bytes() == b"first CFE"
     assert (receiver / "fm_release_draft.epf").read_bytes() == b"first EPF"
-    print("PASS nightly bundles: publish, collision, interrupted copy, fetch by exact identifier")
+    print("PASS nightly bundles: immutable version and stable developer copies, interrupted and CF-only publishing")
+    verify_cleanup(run, script, context, partial, third, share)
+
+
+def verify_cleanup(run, script, context, partial, completed, share):
+    develop = share / "develop"
+    nightly = develop / "nightly"
+
+    def age(path, days):
+        modified = time.time() - days * 86400
+        os.utime(path, (modified, modified))
+
+    def make_file(path, days, content=b"artifact"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        age(path, days)
+        return path
+
+    def put_status(bundle, participant, status):
+        run(script, "bundle-status", bundle | {"MECHEL_BUNDLE_CONSUMER": participant, "MECHEL_BUNDLE_STATUS": status})
+
+    def fixture(identifier, policy, statuses, days, mt_completed=False):
+        bundle = nightly / (identifier * 32)
+        make_file(bundle / "ready.txt", days)
+        make_file(bundle / "retention.txt", days, policy.encode("utf-8"))
+        make_file(bundle / "Mechel.cfe", days)
+        for participant, status in statuses.items():
+            make_file(bundle / "state" / (participant + ".txt"), days, status.encode("utf-8"))
+        if mt_completed:
+            make_file(bundle / "state" / "mt-completed.txt", days)
+        return bundle
+
+    put_status(completed, "mt", "active")
+    done = nightly / completed["MECHEL_ARTIFACT_ID"]
+    assert (done / "state" / "mt.txt").read_text(encoding="utf-8") == "active"
+    put_status(completed, "mt", "success")
+    assert (done / "state" / "mt-completed.txt").is_file()
+    age(done / "ready.txt", 4)
+    age(done / "state" / "mt.txt", 4)
+    age(partial / "1Cv8.cf", 3)
+    age(partial, 3)
+    old_staging = make_file(develop / (".nightly-" + "b" * 32 + "-1Cv8.cf.tmp"), 3)
+    pending = fixture("d", "mt,ykuz,yu,kgok", {"mt": "success", "ykuz": "success", "yu": "success"}, 20, True)
+    active = fixture("e", "mt", {"mt": "active"}, 20)
+    failed_recently = fixture("f", "mt", {"mt": "failed"}, 10)
+    failed = fixture("1", "mt,ykuz,yu,kgok", {"mt": "failed"}, 15)
+    drafts_complete = fixture("2", "mt,ykuz,yu,kgok", {name: "success" for name in ("mt", "ykuz", "yu", "kgok")}, 4, True)
+    restarted_late = fixture("3", "mt,ykuz,yu,kgok", {"mt": "failed", "ykuz": "success"}, 18, True)
+    protected = make_file(develop / "legacy.cf", 100)
+    mixed_old = make_file(share / "feature" / "ERP-124" / "mechel & ! %.cfe", 8)
+    mixed_fresh = make_file(share / "feature" / "ERP-124" / "new.cfe", 2)
+    obsolete = make_file(share / "fix" / "42" / "копии" / "obsolete.cf", 8)
+    root_file = make_file(share / "fix" / "README.txt", 20)
+    unrelated = make_file(share / "elsewhere" / "old.cfe", 100)
+    junction = share / "feature" / "outside"
+    subprocess.run([os.environ["ComSpec"], "/d", "/c", "mklink", "/J", str(junction), str(unrelated.parent)],
+                   check=True, capture_output=True, timeout=15)
+
+    to_delete = (done, partial, old_staging, failed, drafts_complete, mixed_old, obsolete.parent.parent)
+    to_keep = (pending, active, failed_recently, restarted_late, protected, mixed_fresh, root_file, unrelated)
+    report = run(script, "cleanup-report", context)
+    assert all(path.exists() for path in to_delete + to_keep), report
+    assert "старше 7 суток" in report and "14 суток" in report and "3 суток" in report, report
+    assert "Пропущена ссылка" in report
+    run(script, "cleanup-apply", context)
+    assert all(not path.exists() for path in to_delete), [path for path in to_delete if path.exists()]
+    assert all(path.exists() for path in to_keep)
+    assert (develop / "1Cv8.cf").read_bytes() == b"second CF"
+    assert (develop / "Mechel.cfe").read_bytes() == b"first CFE"
+    assert (share / "fix").is_dir() and (share / "feature").is_dir()
+    assert junction.is_dir()
+    assert (nightly / ("a" * 32) / "ready.txt").is_file()
+    run(script, "fetch", completed, success=False)
+    print("PASS cleanup: preview, TTLs, pending/active protection, latest copies and mixed work directories")
 
 
 def verify_locks(run, scripts):

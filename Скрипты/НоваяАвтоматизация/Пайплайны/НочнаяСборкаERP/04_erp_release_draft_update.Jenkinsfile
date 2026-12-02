@@ -15,7 +15,7 @@ pipeline {
         booleanParam(name: 'LOAD_CF', defaultValue: false, description: 'Загрузить основную конфигурацию из комплекта.')
         booleanParam(name: 'LOAD_EXT', defaultValue: false, description: 'Загрузить и проверить Mechel.cfe из комплекта.')
         booleanParam(name: 'START_UPDATE', defaultValue: true, description: 'После загрузки выполнить монопольное обновление.')
-        booleanParam(name: 'NEED_FIRST_MAINTENCE', defaultValue: false, description: 'Выполнить fm_release_draft.epf из этого комплекта.')
+        booleanParam(name: 'NEED_FIRST_MAINTENCE', defaultValue: false, description: 'Создать пользователей Разработчик и Аналитик через fm_draft.epf из api/plugins.')
         booleanParam(name: 'ENABLE_LOG', defaultValue: false, description: 'Подробный журнал Mechel уровня DEBUG.')
         credentials(name: 'TOKEN', credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
             defaultValue: 'erp-restore-api-token', required: true, description: 'Токен оркестратора.')
@@ -41,10 +41,8 @@ pipeline {
                             || (params.LOAD_EXT && !(bundle.selection in ['cfe', 'both']))) {
                             error('В комплекте выбранной сборки отсутствует запрошенная CF или CFE.')
                         }
-                        if (params.NEED_FIRST_MAINTENCE && !bundle.bundle) {
-                            error('Для первоначальной настройки выберите сборку с комплектом.')
-                        }
                         env.MECHEL_BUILD_SELECTION = mechelCi.fileSelection(params.LOAD_CF, params.LOAD_EXT)
+                        env.MECHEL_BUNDLE_EXPECTED_SELECTION = bundle.selection
                         env.MECHEL_DEVELOP_BUILD = bundle.build
                     }
                     currentBuild.description = "${target}. Комплект develop #${env.MECHEL_DEVELOP_BUILD}"
@@ -55,12 +53,16 @@ pipeline {
             when { expression { env.MECHEL_BUILD_SELECTION != 'none' || params.NEED_FIRST_MAINTENCE } }
             steps {
                 script {
+                    if (env.MECHEL_BUILD_SELECTION != 'none') {
+                        def consumers = [ERP_YKUZ_RELEASE_DRAFT: 'ykuz', ERP_KGOK_RELEASE_DRAFT: 'kgok', ERP_YU_RELEASE_DRAFT: 'yu']
+                        mechelCi.startBundleUse(consumers[params.BASE_NAME], env.MECHEL_BUILD_SELECTION == env.MECHEL_BUNDLE_EXPECTED_SELECTION)
+                    }
                     mechelCi.planNightly()
                     dir(env.MECHEL_RUN_DIR) {
-                        withEnv(["MECHEL_FETCH_DRAFT_EPF=${params.NEED_FIRST_MAINTENCE}"]) {
+                        if (env.MECHEL_BUILD_SELECTION != 'none') {
                             mechelCi.oneScript('Скопировать выбранные файлы комплекта', env.MECHEL_PREPARE_SCRIPT, 'fetch')
                         }
-                        env.MECHEL_EPF_FILE = params.NEED_FIRST_MAINTENCE ? pwd() + '/fm_release_draft.epf' : ''
+                        env.MECHEL_EPF_FILE = params.NEED_FIRST_MAINTENCE ? "${env.MECHEL_PLUGINS_DIR}\\fm_draft.epf" : ''
                         mechelCi.checkNightlyFiles(params.START_UPDATE && env.MECHEL_BUILD_SELECTION != 'none', env.MECHEL_EPF_FILE)
                         mechelCi.enterprise('check-login', 'Проверить параметры входа DataExchange', 'check-login.log', params.ENTERPRISE_PASSWORD)
                     }
@@ -95,7 +97,7 @@ pipeline {
                 stage('Первоначальная настройка драфт-базы') {
                     when { expression { params.NEED_FIRST_MAINTENCE } }
                     steps { dir(env.MECHEL_RUN_DIR) { script {
-                        mechelCi.enterprise('run', 'Выполнить fm_release_draft.epf', 'fm-draft.log', params.ENTERPRISE_PASSWORD)
+                        mechelCi.enterprise('run', 'Выполнить fm_draft.epf', 'fm-draft.log', params.ENTERPRISE_PASSWORD)
                     } } }
                 }
                 stage('Снятие блокировки базы') {

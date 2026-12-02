@@ -41,6 +41,7 @@ pipeline {
             when { expression { env.MECHEL_BUILD_SELECTION != 'none' } }
             steps {
                 script {
+                    mechelCi.startBundleUse('mt')
                     mechelCi.planNightly()
                     dir(env.MECHEL_RUN_DIR) {
                         mechelCi.oneScript('Скопировать выбранные файлы комплекта', env.MECHEL_PREPARE_SCRIPT, 'fetch')

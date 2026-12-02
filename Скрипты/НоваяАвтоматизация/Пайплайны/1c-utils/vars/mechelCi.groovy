@@ -98,13 +98,19 @@ copy /Y "\\\\ukm-sapp108\\artifacts\\origin\\mailing-list.json" "mailing-list.js
     }
 }
 
-def nightlyWorkspace(String target, boolean detailed) {
+def artifactTools() {
     env.OSCRIPT_PATH = 'C:\\OneScript_2\\bin\\oscript.exe'
+    env.MECHEL_PREPARE_SCRIPT = 'C:\\OneScript_2\\api\\ПодготовитьФайлыОбновления.os'
+    env.MECHEL_SETTINGS_FILE = 'C:\\OneScript_2\\api\\erp-automation.json'
+}
+
+def nightlyWorkspace(String target, boolean detailed) {
+    artifactTools()
     env.MECHEL_LOCK_SCRIPT = 'C:\\OneScript_2\\api\\БлокировкаИБ.os'
     env.MECHEL_BUILD_SCRIPT = 'C:\\OneScript_2\\api\\СобратьКонфигурациюИБ.os'
-    env.MECHEL_PREPARE_SCRIPT = 'C:\\OneScript_2\\api\\ПодготовитьФайлыОбновления.os'
     env.MECHEL_ENTERPRISE_SCRIPT = 'C:\\OneScript_2\\api\\ЗапуститьОбработкуИБ.os'
-    env.MECHEL_SETTINGS_FILE = 'C:\\OneScript_2\\api\\erp-automation.json'
+    env.MECHEL_RESTORE_SCRIPT = 'C:\\OneScript_2\\api\\ВосстановитьИБ.os'
+    env.MECHEL_PLUGINS_DIR = 'C:\\OneScript_2\\api\\plugins'
     env.MECHEL_UPDATE_EPF = 'C:\\OneScript_2\\lib\\vanessa-runner\\epf\\ЗакрытьПредприятие.epf'
     env.MECHEL_RESTORE_TARGET = target
     env.MECHEL_RESTORE_MODE = 'prepare'
@@ -118,6 +124,33 @@ def nightlyWorkspace(String target, boolean detailed) {
         currentBuild.description = target
     }
     info("Агент ${env.NODE_NAME}. ${target ? 'База ' + target + '.' : 'Подготовка артефактов.'}")
+}
+
+def startBundleUse(String consumer, boolean completeSelection = true) {
+    withEnv(["MECHEL_BUNDLE_CONSUMER=${consumer}", 'MECHEL_BUNDLE_STATUS=active']) {
+        oneScript('Зарегистрировать использование комплекта', env.MECHEL_PREPARE_SCRIPT, 'bundle-status')
+    }
+    env.MECHEL_BUNDLE_CONSUMER = consumer
+    env.MECHEL_BUNDLE_COMPLETE_SELECTION = completeSelection.toString()
+}
+
+def restoreNightly(String tokenId, String passwordId) {
+    withEnv(['MECHEL_RESTORE_SOURCE=UKM-SAPP163:1541|ERP_YKUZ', 'MECHEL_RESTORE_MAKE_COPY=false',
+             'MECHEL_RESTORE_MODE=restore', 'MECHEL_RESTORE_GUID=', 'MECHEL_RESTORE_OSNAME=',
+             'MECHEL_RESTORE_WAIT_MINUTES=120', 'MECHEL_RESTORE_GUID_FILE=restore-guid.txt']) {
+        oneScript('Проверить адреса восстановления', env.MECHEL_RESTORE_SCRIPT, 'check')
+        withCredentials([string(credentialsId: tokenId, variable: 'MECHEL_API_TOKEN')]) {
+            withEnv(['MECHEL_RESTORE_USER=DataExchange']) {
+                withCredentials([string(credentialsId: passwordId, variable: 'MECHEL_ENTERPRISE_PASSWORD')]) {
+                    oneScript('Создать заявку из копии ERP_YKUZ', env.MECHEL_RESTORE_SCRIPT, 'create')
+                }
+            }
+            def guid = readFile(file: 'restore-guid.txt', encoding: 'UTF-8').trim()
+            withEnv(["MECHEL_RESTORE_GUID=${guid}"]) {
+                oneScript('Дождаться восстановления ночной базы', env.MECHEL_RESTORE_SCRIPT, 'wait')
+            }
+        }
+    }
 }
 
 def planNightly(boolean needIbcmd = false) {
@@ -161,14 +194,15 @@ def readNightlyManifest(String job, String requestedBuild = '') {
         selector: buildNumber ? specific(buildNumber) : upstream(fallbackToLastSuccessful: false)
     def manifest = readJSON file: 'nightly-build.json', returnPojo: true
     if (!(manifest instanceof Map) || manifest.version != 1 || !manifest.job || !(manifest.build ==~ /[1-9][0-9]*/)
-        || !(manifest.commit ==~ /(?:[0-9a-f]{40}|[0-9a-f]{64})/)
+        || (!(manifest.commit ==~ /(?:[0-9a-f]{40}|[0-9a-f]{64})/)
+            && !(manifest.selection == 'none' && manifest.commit == ''))
         || !(manifest.selection in ['none', 'cf', 'cfe', 'both'])
         || (manifest.selection == 'none' ? manifest.bundle != '' : !(manifest.bundle ==~ /[0-9a-f]{32}/))
         || !(manifest.updateDraft instanceof Boolean) || !(manifest.detailed instanceof Boolean)
         || !(manifest.draftMaintenance instanceof Boolean)) {
         error('Некорректный манифест nightly-build.json. Проверьте указанную сборку-источник.')
     }
-    info("Сборка develop ${manifest.job} #${manifest.build}, коммит ${manifest.commit}, файлы ${manifest.selection}.")
+    info("Сборка develop ${manifest.job} #${manifest.build}, коммит ${manifest.commit ?: 'без checkout'}, файлы ${manifest.selection}.")
     return manifest
 }
 
@@ -190,7 +224,7 @@ def finishNightly(String tokenId, boolean detailed, String unlockAction) {
     }
     if (env.MECHEL_RUN_DIR && fileExists(env.MECHEL_RUN_DIR)) {
         catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'Не удалось сохранить журналы') {
-            archiveArtifacts artifacts: "${env.MECHEL_RUN_DIR}/*.log,${env.MECHEL_RUN_DIR}/smoke-allure/**",
+            archiveArtifacts artifacts: "${env.MECHEL_RUN_DIR}/*.log,${env.MECHEL_RUN_DIR}/restore-guid.txt,${env.MECHEL_RUN_DIR}/smoke-allure/**",
                 allowEmptyArchive: true
         }
         dir(env.MECHEL_RUN_DIR) {
@@ -205,5 +239,13 @@ for %%F in (1Cv8.cf Mechel.cfe fm_release_draft.epf) do (
         }
     }
     env.MECHEL_SESSION_PERMISSION_CODE = ''
+    if (env.MECHEL_BUNDLE_CONSUMER) {
+        def status = currentBuild.currentResult == 'SUCCESS' && env.MECHEL_BUNDLE_COMPLETE_SELECTION == 'true' ? 'success' : 'failed'
+        catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'Не удалось записать результат использования комплекта') {
+            withEnv(["MECHEL_BUNDLE_STATUS=${status}"]) {
+                oneScript('Записать результат использования комплекта', env.MECHEL_PREPARE_SCRIPT, 'bundle-status')
+            }
+        }
+    }
     notifyResult('dev', currentBuild.description ?: '')
 }
