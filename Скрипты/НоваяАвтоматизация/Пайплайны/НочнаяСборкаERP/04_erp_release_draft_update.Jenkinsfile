@@ -10,8 +10,9 @@ pipeline {
     parameters {
         string(name: 'LABEL', defaultValue: 'erp_325', description: 'Метка Windows-агента Jenkins.')
         string(name: 'SOURCE_BUILD', defaultValue: '', description: 'Номер сборки 03_erp_trigger_release_drafts. При автоматическом запуске берется вызвавшая сборка.')
-        choice(name: 'BASE_NAME', choices: ['none', 'ERP_YKUZ_RELEASE_DRAFT', 'ERP_KGOK_RELEASE_DRAFT', 'ERP_YU_RELEASE_DRAFT'],
+        choice(name: 'BASE_NAME', choices: ['none', 'ERP_YKUZ_RELEASE_DRAFT', 'ERP_KGOK_RELEASE_DRAFT', 'ERP_YU_RELEASE_DRAFT', 'ERP_MOD_KNIGA_EN_2'],
             description: 'Драфт-база для обновления.')
+        booleanParam(name: 'NEED_BACKUP', defaultValue: true, description: 'После блокировки создать и проверить резервную копию SQL Server перед изменениями базы.')
         booleanParam(name: 'LOAD_CF', defaultValue: false, description: 'Загрузить основную конфигурацию из комплекта.')
         booleanParam(name: 'LOAD_EXT', defaultValue: false, description: 'Загрузить и проверить Mechel.cfe из комплекта.')
         booleanParam(name: 'START_UPDATE', defaultValue: true, description: 'После загрузки выполнить монопольное обновление.')
@@ -21,18 +22,20 @@ pipeline {
             defaultValue: 'erp-restore-api-token', required: true, description: 'Токен оркестратора.')
         credentials(name: 'ENTERPRISE_PASSWORD', credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
             defaultValue: 'erp-dataexchange-password', required: true, description: 'Действующий пароль DataExchange в выбранной базе.')
+        credentials(name: 'SQL_BACKUP_CREDENTIALS', credentialType: 'com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl',
+            defaultValue: 'erp-draft-sql-backup', required: false, description: 'Учетная запись SQL Server для NEED_BACKUP. Тип Username with password.')
     }
     stages {
         stage('Получение манифеста сборки develop') {
             steps {
                 script {
-                    def ports = [ERP_YKUZ_RELEASE_DRAFT: '2541', ERP_KGOK_RELEASE_DRAFT: '8541', ERP_YU_RELEASE_DRAFT: '7541']
-                    def port = ports[params.BASE_NAME]
-                    if (!port) {
+                    def draft = mechelCi.draftBases()[params.BASE_NAME]
+                    if (!draft) {
                         error('Выберите драфт-базу в BASE_NAME.')
                     }
-                    def target = "UKM-SAPP123:${port}|${params.BASE_NAME}"
+                    def target = draft.address
                     mechelCi.nightlyWorkspace(target, params.ENABLE_LOG)
+                    env.MECHEL_DRAFT_CONSUMER = draft.consumer
                     dir(env.MECHEL_RUN_DIR) {
                         def bundle = mechelCi.readNightlyManifest('03_erp_trigger_release_drafts', params.SOURCE_BUILD)
                         env.MECHEL_ARTIFACT_ID = bundle.bundle
@@ -54,11 +57,13 @@ pipeline {
             steps {
                 script {
                     if (env.MECHEL_BUILD_SELECTION != 'none') {
-                        def consumers = [ERP_YKUZ_RELEASE_DRAFT: 'ykuz', ERP_KGOK_RELEASE_DRAFT: 'kgok', ERP_YU_RELEASE_DRAFT: 'yu']
-                        mechelCi.startBundleUse(consumers[params.BASE_NAME], env.MECHEL_BUILD_SELECTION == env.MECHEL_BUNDLE_EXPECTED_SELECTION)
+                        mechelCi.startBundleUse(env.MECHEL_DRAFT_CONSUMER, env.MECHEL_BUILD_SELECTION == env.MECHEL_BUNDLE_EXPECTED_SELECTION)
                     }
                     mechelCi.planNightly()
                     dir(env.MECHEL_RUN_DIR) {
+                        if (params.NEED_BACKUP != false) {
+                            mechelCi.archiveDraft('check', params.SQL_BACKUP_CREDENTIALS)
+                        }
                         if (env.MECHEL_BUILD_SELECTION != 'none') {
                             mechelCi.oneScript('Скопировать выбранные файлы комплекта', env.MECHEL_PREPARE_SCRIPT, 'fetch')
                         }
@@ -69,15 +74,23 @@ pipeline {
                 }
             }
         }
+        stage('Блокировка драфт-базы и завершение сеансов') {
+            when { expression { env.MECHEL_BUILD_SELECTION != 'none' || params.NEED_FIRST_MAINTENCE } }
+            steps { script {
+                mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
+            } }
+        }
+        stage('Архивирование драфт-базы') {
+            when { expression { params.NEED_BACKUP != false && (env.MECHEL_BUILD_SELECTION != 'none' || params.NEED_FIRST_MAINTENCE) } }
+            options { timeout(time: 120, unit: 'MINUTES') }
+            steps { dir(env.MECHEL_RUN_DIR) { script {
+                mechelCi.archiveDraft('backup', params.SQL_BACKUP_CREDENTIALS)
+            } } }
+        }
         stage('Обновление базы из комплекта develop') {
             when { expression { env.MECHEL_BUILD_SELECTION != 'none' || params.NEED_FIRST_MAINTENCE } }
             options { timeout(time: 165, unit: 'MINUTES') }
             stages {
-                stage('Блокировка базы и завершение сеансов') {
-                    steps { script {
-                        mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
-                    } }
-                }
                 stage('Загрузка и применение основной конфигурации') {
                     when { expression { env.MECHEL_BUILD_SELECTION in ['cf', 'both'] } }
                     steps { dir(env.MECHEL_RUN_DIR) { script {

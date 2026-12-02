@@ -41,7 +41,7 @@ pipeline {
             when { expression { env.MECHEL_UPDATE_DRAFT == 'true' && env.MECHEL_BUILD_SELECTION != 'none' } }
             steps {
                 script {
-                    def bases = ['ERP_YKUZ_RELEASE_DRAFT', 'ERP_YU_RELEASE_DRAFT', 'ERP_KGOK_RELEASE_DRAFT']
+                    def bases = mechelCi.draftBases().keySet().toList()
                     bases.eachWithIndex { base, index ->
                         if (index > 0) {
                             mechelCi.info("Пауза 5 минут перед постановкой ${base} в очередь.")

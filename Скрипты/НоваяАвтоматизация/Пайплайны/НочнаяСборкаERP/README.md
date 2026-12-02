@@ -7,7 +7,7 @@
 | 01_erp_develop_build | Обновляет локальный клон develop, проверяет изменения, собирает выбранные CF/CFE и при необходимости обновляет ERP_UNION_NIGHTLY. Публикует комплект после успешных проверок. |
 | 02_erp_mt_develop_update | Получает манифест вызвавшей сборки 01, устанавливает ее файлы в ERP_MT_DEVELOP и выполняет монопольное обновление. |
 | 03_erp_trigger_release_drafts | Получает манифест от успешной 01. Если включено UPDATE_DRAFT и есть новые файлы, ставит обновления драфтов в очередь Jenkins с паузой в пять минут. |
-| 04_erp_release_draft_update | Обновляет выбранную драфт-базу файлами из переданного комплекта. Итог работы с каждой базой виден в отдельной сборке 04. |
+| 04_erp_release_draft_update | Блокирует выбранный драфт, создает и проверяет SQL-копию, затем обновляет базу файлами из переданного комплекта. Итог работы с каждой базой виден в отдельной сборке 04. |
 
 Успешная 01 запускает 02 и 03 независимо друг от друга через upstream с порогом SUCCESS. Джоба 03 передает 04 номер своей сборки через SOURCE_BUILD. Для ручного прогона 02 и 03 укажите в SOURCE_BUILD номер сборки 01, для 04 — номер сборки 03. [Триггеры Jenkins](https://www.jenkins.io/doc/book/pipeline/syntax/#triggers)
 
@@ -45,6 +45,16 @@
 - Если включен START_SMOKE_TESTS, 01 читает yaxunit_smoke.json из корня ERP. При ошибке или отсутствии подтверждения YAxUnit комплект не публикуется. START_SYNTAX_CHECK включает проверку конфигурации или расширения по выбранным установкам. [Конфигурация YAxUnit](https://bia-technologies.github.io/yaxunit/docs/getting-started/run/configuration/)
 - При восстановлении GUID заявки сохраняется в артефакте `restore-guid.txt`. При установке расширений смотрите `install-toolkit.log`, `toolkit-roles.log`, `install-yaxunit.log` и `install-extension.log`.
 - Для создания пользователей в драфтах включите `DRAFT_FIRST_MAINTENANCE` в 01 или `NEED_FIRST_MAINTENCE` в 04. На агенте 04 файл `fm_draft.epf` берется из `api\plugins`.
+
+## Архивирование драфтов
+
+03 ставит в очередь обновление `ERP_YKUZ_RELEASE_DRAFT`, `ERP_YU_RELEASE_DRAFT`, `ERP_KGOK_RELEASE_DRAFT` и `ERP_MOD_KNIGA_EN_2`. Адрес четвертой базы — `UKM-SAPP24:2541|ERP_MOD_KNIGA_EN_2`.
+
+На агенте 04 положите [АрхивироватьДрафт.os](../../Скрипты/НочнаяСборкаERP/АрхивироватьДрафт.os) в `C:\OneScript_2\api`. Для архива нужны пакет OneScript `1commands` и `C:\tools\sqlcmd\sqlcmd.exe`. В [erp-automation.json](../../Библиотека/mechel/settings/erp-automation.json) настройки лежат в `draftBackup`. SQL-сервер — `ukm-sdbs132`, каталог записи на самом SQL-сервере — `D:\DO_NOT_DELETE`.
+
+`NEED_BACKUP` включен по умолчанию. Для `SQL_BACKUP_CREDENTIALS` выберите Jenkins Credential типа **Username with password**, ID `erp-draft-sql-backup`, пользователь `ERP_Automation`. Этой SQL-учетке нужны права сделать копию выбранной БД и выполнить `RESTORE VERIFYONLY`. На каталоге резервных копий нужны права записи для службы SQL Server.
+
+После блокировки 04 заменяет `D:\DO_NOT_DELETE\<ИмяБазы>.bak` копией `COPY_ONLY` с контрольными суммами и проверяет ее. Если SQL Server сообщает, что сжатие не поддерживается, копия создается без сжатия. При ошибке создания или проверки 04 останавливает обновление, сохраняет `backup-draft.log` и снимает свою блокировку.
 
 ## Очистка сетевых артефактов
 

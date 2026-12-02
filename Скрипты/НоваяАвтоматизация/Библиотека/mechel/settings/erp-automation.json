@@ -1,4 +1,9 @@
 {
   "artifactsRoot": "\\\\ukm-sapp108\\artifacts\\origin",
-  "platformVersion": "8.3.27.2342"
+  "platformVersion": "8.3.27.2342",
+  "draftBackup": {
+    "sqlServer": "ukm-sdbs132",
+    "sqlcmd": "C:\\tools\\sqlcmd\\sqlcmd.exe",
+    "directory": "D:\\DO_NOT_DELETE"
+  }
 }

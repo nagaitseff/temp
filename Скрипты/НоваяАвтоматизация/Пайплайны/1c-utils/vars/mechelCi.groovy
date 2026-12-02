@@ -104,6 +104,27 @@ def artifactTools() {
     env.MECHEL_SETTINGS_FILE = 'C:\\OneScript_2\\api\\erp-automation.json'
 }
 
+def draftBases() {
+    return [
+        ERP_YKUZ_RELEASE_DRAFT: [address: 'UKM-SAPP123:2541|ERP_YKUZ_RELEASE_DRAFT', consumer: 'ykuz'],
+        ERP_YU_RELEASE_DRAFT: [address: 'UKM-SAPP123:7541|ERP_YU_RELEASE_DRAFT', consumer: 'yu'],
+        ERP_KGOK_RELEASE_DRAFT: [address: 'UKM-SAPP123:8541|ERP_KGOK_RELEASE_DRAFT', consumer: 'kgok'],
+        ERP_MOD_KNIGA_EN_2: [address: 'UKM-SAPP24:2541|ERP_MOD_KNIGA_EN_2', consumer: 'kniga']
+    ]
+}
+
+def archiveDraft(String action, String credentialId) {
+    if (!credentialId) {
+        error('Выберите учетные данные SQL Server в SQL_BACKUP_CREDENTIALS.')
+    }
+    def path = 'C:\\OneScript_2\\api\\АрхивироватьДрафт.os'
+    def title = action == 'check' ? 'Проверить параметры архивирования' : 'Создать и проверить резервную копию SQL Server'
+    withCredentials([usernamePassword(credentialsId: credentialId, usernameVariable: 'MECHEL_SQL_BACKUP_USER',
+                                      passwordVariable: 'SQLCMDPASSWORD')]) {
+        oneScript(title, path, action)
+    }
+}
+
 def nightlyWorkspace(String target, boolean detailed) {
     artifactTools()
     env.MECHEL_LOCK_SCRIPT = 'C:\\OneScript_2\\api\\БлокировкаИБ.os'
@@ -230,7 +251,7 @@ def finishNightly(String tokenId, boolean detailed, String unlockAction) {
         dir(env.MECHEL_RUN_DIR) {
             catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'Не удалось удалить локальные копии файлов') {
                 bat label: 'Удалить локальные файлы текущей сборки', script: '''@echo off
-for %%F in (1Cv8.cf Mechel.cfe fm_release_draft.epf) do (
+for %%F in (1Cv8.cf Mechel.cfe fm_release_draft.epf draft-backup.sql) do (
     if exist "%%F" del /f /q "%%F"
     if exist "%%F" exit /b 1
 )

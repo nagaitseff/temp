@@ -110,9 +110,11 @@ def verify_cleanup(run, script, context, partial, completed, share):
     active = fixture("e", "mt", {"mt": "active"}, 20)
     failed_recently = fixture("f", "mt", {"mt": "failed"}, 10)
     failed = fixture("1", "mt,ykuz,yu,kgok", {"mt": "failed", "ykuz": "success", "yu": "success", "kgok": "success"}, 15)
-    drafts_complete = fixture("2", "mt,ykuz,yu,kgok", {name: "success" for name in ("mt", "ykuz", "yu", "kgok")}, 4)
+    all_successful = {name: "success" for name in ("mt", "ykuz", "yu", "kgok", "kniga")}
+    drafts_complete = fixture("2", "mt,ykuz,yu,kgok,kniga", all_successful, 4)
     mt_failed_drafts_queued = fixture("3", "mt,ykuz,yu,kgok", {"mt": "failed"}, 18)
     mt_failed_without_drafts = fixture("4", "mt", {"mt": "failed"}, 15)
+    kniga_queued = fixture("5", "mt,ykuz,yu,kgok,kniga", {name: "success" for name in ("mt", "ykuz", "yu", "kgok")}, 18)
     protected = make_file(develop / "legacy.cf", 100)
     mixed_old = make_file(share / "feature" / "ERP-124" / "mechel & ! %.cfe", 8)
     mixed_fresh = make_file(share / "feature" / "ERP-124" / "new.cfe", 2)
@@ -124,7 +126,7 @@ def verify_cleanup(run, script, context, partial, completed, share):
                    check=True, capture_output=True, timeout=15)
 
     to_delete = (done, partial, old_staging, failed, drafts_complete, mt_failed_without_drafts, mixed_old, obsolete.parent.parent)
-    to_keep = (pending, active, failed_recently, mt_failed_drafts_queued, protected, mixed_fresh, root_file, unrelated)
+    to_keep = (pending, active, failed_recently, mt_failed_drafts_queued, kniga_queued, protected, mixed_fresh, root_file, unrelated)
     report = run(script, "cleanup-report", context)
     assert all(path.exists() for path in to_delete + to_keep), report
     assert "старше 7 суток" in report and "14 суток" in report and "3 суток" in report, report

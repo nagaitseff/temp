@@ -262,7 +262,8 @@ git config --local core.longpaths true
                 script {
                     dir(env.MECHEL_RUN_DIR) {
                         if (env.MECHEL_BUILD_SELECTION != 'none') {
-                            withEnv(["MECHEL_BUNDLE_POLICY=${params.UPDATE_DRAFT ? 'mt,ykuz,yu,kgok' : 'mt'}"]) {
+                            def policy = params.UPDATE_DRAFT ? 'mt,' + mechelCi.draftBases().values().collect { it.consumer }.join(',') : 'mt'
+                            withEnv(["MECHEL_BUNDLE_POLICY=${policy}"]) {
                                 mechelCi.oneScript('Опубликовать комплект этой сборки и файлы для разработчиков', env.MECHEL_PREPARE_SCRIPT, 'publish')
                             }
                         }
