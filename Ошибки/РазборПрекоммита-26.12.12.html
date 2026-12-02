@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Отчет прекоммита</title>
+<style>
+:root{--ink:#172c3d;--muted:#617280;--paper:#f3f6f8;--line:#dce5eb;--red:#b4232e;--amber:#946200;--green:#16754e;--blue:#315fa4}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.6 "Segoe UI",Arial,sans-serif}
+.top{background:#172c3d;color:#fff;padding:30px max(24px,calc((100vw - 1160px)/2)) 28px;border-bottom:5px solid #55b89a}
+.brand{font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:#b4d8cf;font-weight:700}.top h1{font-size:32px;line-height:1.2;margin:12px 0 10px;font-weight:650}.meta{color:#c5d1d9;font-size:13px}.repo{display:block;margin-top:7px;overflow-wrap:anywhere;color:#e2edf4}
+main{max-width:1208px;margin:0 auto;padding:24px}.status{border:1px solid var(--line);border-left:5px solid var(--green);border-radius:10px;background:#fff;padding:18px 22px;margin-bottom:22px}.status.bad{border-left-color:var(--red)}.status.warn{border-left-color:var(--amber)}.status strong{display:block;font-size:19px}.status p{margin:4px 0 0;color:var(--muted)}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-bottom:24px}.stat{border:1px solid var(--line);border-radius:10px;padding:16px 20px;background:white;display:flex;align-items:center;gap:16px}.num{font-size:32px;font-weight:700;line-height:1.2}.stat small{display:block;font-size:12px;color:var(--muted)}.stat.error .num{color:var(--red)}.stat.warning .num{color:var(--amber)}.stat.fixed .num{color:var(--green)}
+.toolbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:26px 0 18px}.toolbar h2{font-size:20px;margin:0 auto 0 0}.filter{border:1px solid #cbd7df;background:#fff;border-radius:7px;padding:7px 12px;color:var(--ink);font:inherit;font-size:13px;cursor:pointer}.filter[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:#fff}.filter:focus-visible{outline:3px solid #83b8e8;outline-offset:2px}
+.entry{background:white;border:1px solid var(--line);border-left:5px solid var(--blue);border-radius:10px;margin:0 0 18px;overflow:hidden}.entry.error{border-left-color:var(--red)}.entry.warning{border-left-color:var(--amber)}.entry.fixed{border-left-color:var(--green)}.entry[hidden]{display:none}.entry-head{padding:17px 21px 13px;border-bottom:1px solid #e6edf2}.rule{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.rule h3{font-size:16px;margin:0;overflow-wrap:anywhere}.badge{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;white-space:nowrap;padding:4px 8px;border-radius:5px}.error .badge{color:var(--red);background:#fff0f0}.warning .badge{color:var(--amber);background:#fff5dc}.fixed .badge{color:var(--green);background:#e8f7ef}.path{display:block;font:12px/1.6 Consolas,"Courier New",monospace;color:var(--muted);margin-top:9px;overflow-wrap:anywhere}.details{margin:0;padding:18px 21px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font:13px/1.75 Consolas,"Courier New",monospace;background:#fbfcfe;color:#293e50}.action{padding:14px 21px;background:#f0f5fa;border-top:1px solid #e1e9f0}.action strong{display:block;color:#254b70;font-size:12px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px}.action p{margin:0;font-size:14px}.empty{border:1px dashed #b9ccc4;border-radius:10px;background:#f8fdfb;color:var(--green);padding:28px;font-size:17px}.footer{color:var(--muted);font-size:12px;margin:26px 0 12px}.footer code{color:var(--ink)}
+@media(max-width:700px){.top{padding:24px 18px}.top h1{font-size:25px}main{padding:18px}.stats{grid-template-columns:1fr;gap:9px}.stat{padding:12px 16px}.num{font-size:27px}.toolbar h2{width:100%;margin-bottom:6px}.entry-head,.details,.action{padding-left:15px;padding-right:15px}}
+@media print{body{background:white}.top{background:white;color:var(--ink);border-color:#aaa}.brand,.meta,.repo{color:var(--muted)}.toolbar button{display:none}.entry{break-inside:avoid}.entry[hidden]{display:block}}
+</style>
+</head>
+<body>
+<!-- precommit4onec-report -->
+<header class="top"><div class="brand">precommit4onec · 26.12.12</div><h1>Разбор трех образцов ошибок</h1><div class="meta">2026-12-02 14:47:26</div><code class="repo">C:\erp\repo\temp\Ошибки</code></header><main>
+<section class="status bad"><strong>Есть блокирующие ошибки</strong><p>Исправьте красные замечания и повторите проверку. Желтые замечания сами по себе не останавливают коммит.</p></section>
+<section class="stats"><div class="stat error"><span class="num">2</span><div>Ошибки<small>Блокируют коммит</small></div></div><div class="stat warning"><span class="num">0</span><div>Замечания<small>Не блокируют коммит</small></div></div><div class="stat fixed"><span class="num">0</span><div>Автоисправления<small>Выполнены автоматически</small></div></div></section>
+<nav class="toolbar" aria-label="Фильтр замечаний"><h2>Что нужно сделать</h2><button class="filter" data-filter="all" aria-pressed="true">Все</button><button class="filter" data-filter="error" aria-pressed="false">Ошибки</button><button class="filter" data-filter="warning" aria-pressed="false">Замечания</button><button class="filter" data-filter="fixed" aria-pressed="false">Исправлено</button></nav>
+<article class="entry error" data-level="error"><div class="entry-head"><div class="rule"><span class="badge">Ошибка</span><h3>КорректировкаXMLФорм</h3></div><code class="path">C:\erp\repo\temp\Ошибки\ДоговорыКонтрагентов_ФормаЭлемента\Form.xml</code></div>
+<pre class="details">Неуникальное имя объекта формы: ГруппаКонтрольКачества
+  строка 3554, столбец 9; XML: /Form/ChildItems/Pages[@name=&#39;ГруппаСтраницы&#39;][@id=&#39;298&#39;]/ChildItems/Page[@name=&#39;СтраницаРасчетыИОформление&#39;][@id=&#39;302&#39;]/ChildItems/UsualGroup[@name=&#39;ГруппаРасчетыПравая&#39;][@id=&#39;734&#39;]/ChildItems/UsualGroup[@name=&#39;ГруппаКонтрольКачества&#39;][@id=&#39;2062&#39;]; имя=ГруппаКонтрольКачества; ID=2062
+  строка 3604, столбец 9; XML: /Form/ChildItems/Pages[@name=&#39;ГруппаСтраницы&#39;][@id=&#39;298&#39;]/ChildItems/Page[@name=&#39;СтраницаРасчетыИОформление&#39;][@id=&#39;302&#39;]/ChildItems/UsualGroup[@name=&#39;ГруппаРасчетыПравая&#39;][@id=&#39;734&#39;]/ChildItems/UsualGroup[@name=&#39;ГруппаКонтрольКачества&#39;][@id=&#39;2062&#39;]; имя=ГруппаКонтрольКачества; ID=2062
+Коллекция: Элементы; текущая форма.
+Почему ошибка: в одной коллекции повторяется имя элемента. Перенумерация ID не устранит повтор имени.
+Автоматическое удаление или переименование блоков не выполняется: это может изменить состав формы и ссылки из модуля.
+Что найдено: полностью одинаковые XML-блоки, включая дочерние элементы, свойства и ID.</pre><div class="action"><strong>Что сделать</strong><p>Сравните два указанных блока с актуальной формой поставщика и результатом объединения в Конфигураторе. Если это копии одного элемента, вручную оставьте один согласованный блок. Если нужны оба элемента, задайте им разные имена в Конфигураторе и проверьте обращения к ним из модуля. Одна смена ID проблему не решает. Автозапись этой формы отменена.</p></div>
+</article>
+<article class="entry error" data-level="error"><div class="entry-head"><div class="rule"><span class="badge">Ошибка</span><h3>КорректировкаXMLФорм</h3></div><code class="path">C:\erp\repo\temp\Ошибки\ПрочееОприходованиеТоваров_ФормаДокумента\Form.xml</code></div>
+<pre class="details">Неуникальное имя объекта формы: ПодменюЭДО
+  строка 140, столбец 4; XML: /Form/AutoCommandBar[@name=&#39;ФормаКоманднаяПанель&#39;][@id=&#39;-1&#39;]/ChildItems/Popup[@name=&#39;ПодменюЭДО&#39;][@id=&#39;317&#39;]; имя=ПодменюЭДО; ID=317
+  строка 190, столбец 4; XML: /Form/AutoCommandBar[@name=&#39;ФормаКоманднаяПанель&#39;][@id=&#39;-1&#39;]/ChildItems/Popup[@name=&#39;ПодменюЭДО&#39;][@id=&#39;304&#39;]; имя=ПодменюЭДО; ID=304
+Коллекция: Элементы; текущая форма.
+Почему ошибка: в одной коллекции повторяется имя элемента. Перенумерация ID не устранит повтор имени.
+Автоматическое удаление или переименование блоков не выполняется: это может изменить состав формы и ссылки из модуля.
+Что найдено: XML-блоки совпадают после исключения атрибутов id; содержимое и свойства одинаковы, но ID отличаются.</pre><div class="action"><strong>Что сделать</strong><p>Сравните два указанных блока с актуальной формой поставщика и результатом объединения в Конфигураторе. Если это копии одного элемента, вручную оставьте один согласованный блок. Если нужны оба элемента, задайте им разные имена в Конфигураторе и проверьте обращения к ним из модуля. Одна смена ID проблему не решает. Автозапись этой формы отменена.</p></div>
+</article>
+<article class="entry"><div class="entry-head"><h3>РасчетСебестоимостиПостатейныеЗатраты — разбор BSL исправлен</h3></div><pre class="details">Отдельный комментарий в строке 10489 содержит непарную кавычку между продолжениями многострочного запроса. Комментарий не входит в значение литерала. Раньше разборщик воспринимал кавычку как конец строки и терял границы последующих методов. После исправления исходный модуль разбирается успешно и сохраняется без изменений.</pre></article><footer class="footer">Счетчики показывают число сообщений по правилам, а не число строк. Красные ошибки требуют исправления; желтые замечания не запрещают коммит. Исходные файлы не исполняются при просмотре отчета. Файл создан precommit4onec; после исправлений его можно удалить.</footer></main>
+<script type="application/json" id="precommit4onec-state">{
+    "Корень": "C:/erp/repo/temp/Ошибки/",
+    "Замечания": []
+}</script>
+<script>
+for(const button of document.querySelectorAll('[data-filter]')){
+  button.addEventListener('click',()=>{
+    const selected=button.dataset.filter;
+    for(const entry of document.querySelectorAll('.entry'))entry.hidden=selected!=='all'&&entry.dataset.level!==selected;
+    for(const option of document.querySelectorAll('[data-filter]'))option.setAttribute('aria-pressed',String(option===button));
+  });
+}
+</script>
+</body>
+</html>

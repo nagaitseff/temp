@@ -19,10 +19,15 @@ def oneScript(String title, String scriptPath, String action = '', boolean captu
         error('Недопустимое имя команды OneScript.')
     }
 
-    return withEnv(["MECHEL_STEP_SCRIPT=${scriptPath}", "MECHEL_STEP_ACTION=${action}"]) {
+    def launchEnvironment = ["MECHEL_ENTRY_SCRIPT=${scriptPath}", "MECHEL_STEP_ACTION=${action}",
+                             "MECHEL_RUN_SCRIPT=${env.MECHEL_SCRIPT_LAUNCHER ?: scriptPath}"]
+    if (env.MECHEL_SETTINGS_SNAPSHOT) {
+        launchEnvironment.add("MECHEL_SETTINGS_FILE=${env.MECHEL_SETTINGS_SNAPSHOT}")
+    }
+    return withEnv(launchEnvironment) {
         bat label: title, encoding: 'UTF-8', returnStdout: captureOutput, script: '''@echo off
 chcp 65001 >nul
-"%OSCRIPT_PATH%" -encoding=utf-8 "%MECHEL_STEP_SCRIPT%" %MECHEL_STEP_ACTION%
+"%OSCRIPT_PATH%" -encoding=utf-8 "%MECHEL_RUN_SCRIPT%" %MECHEL_STEP_ACTION%
 '''
     }
 }
@@ -64,7 +69,7 @@ def enterprise(String action, String title, String logFile, String credentialId)
 
 def notifyResult(String groupName, String details = '') {
     def status = [SUCCESS: 'Успешно', FAILURE: 'Ошибка', UNSTABLE: 'Нестабильно'][currentBuild.currentResult]
-    if (!status) {
+    if (!status || !env.MECHEL_MAILING_LIST) {
         return
     }
     def subject = "${status}. ${env.JOB_NAME} #${env.BUILD_NUMBER}"
@@ -74,7 +79,7 @@ def notifyResult(String groupName, String details = '') {
         dir(".mechel-mail-${env.BUILD_NUMBER}") {
             try {
                 bat label: 'Получить список рассылки', script: '''@echo off
-copy /Y "\\\\ukm-sapp108\\artifacts\\origin\\mailing-list.json" "mailing-list.json" >nul
+copy /Y "%MECHEL_MAILING_LIST%" "mailing-list.json" >nul
 '''
                 def mailingList = readJSON file: 'mailing-list.json', returnPojo: true
                 if (!(mailingList instanceof Map) || !(mailingList[groupName] instanceof List)) {
@@ -98,41 +103,144 @@ copy /Y "\\\\ukm-sapp108\\artifacts\\origin\\mailing-list.json" "mailing-list.js
     }
 }
 
-def artifactTools() {
-    env.OSCRIPT_PATH = 'C:\\OneScript_2\\bin\\oscript.exe'
-    env.MECHEL_PREPARE_SCRIPT = 'C:\\OneScript_2\\api\\ПодготовитьФайлыОбновления.os'
-    env.MECHEL_SETTINGS_FILE = 'C:\\OneScript_2\\api\\erp-automation.json'
+def windowsPath(def value, String field) {
+    def path = value instanceof String ? value.trim().replace('/', '\\') : ''
+    def absolute = (path ==~ /[A-Za-z]:.*/) && path.startsWith('\\', 2)
+    def network = path.startsWith('\\\\') && path.tokenize('\\').size() >= 2
+    def parts = path.tokenize('\\')
+    if ((!absolute && !network) || (path =~ /[";*?<>|\r\n]/) || parts.contains('.') || parts.contains('..')) {
+        error("В ${field} нужен абсолютный путь Windows без относительных частей.")
+    }
+    return path.length() > 3 && path.endsWith('\\') ? path.substring(0, path.length() - 1) : path
 }
 
-def draftBases() {
-    return [
-        ERP_YKUZ_RELEASE_DRAFT: [address: 'UKM-SAPP123:2541|ERP_YKUZ_RELEASE_DRAFT', consumer: 'ykuz'],
-        ERP_YU_RELEASE_DRAFT: [address: 'UKM-SAPP123:7541|ERP_YU_RELEASE_DRAFT', consumer: 'yu'],
-        ERP_KGOK_RELEASE_DRAFT: [address: 'UKM-SAPP123:8541|ERP_KGOK_RELEASE_DRAFT', consumer: 'kgok'],
-        ERP_MOD_KNIGA_EN_2: [address: 'UKM-SAPP24:2541|ERP_MOD_KNIGA_EN_2', consumer: 'kniga']
-    ]
+def baseAddress(def value, String field) {
+    if (!(value instanceof String) || !(value ==~ /[A-Za-z0-9][A-Za-z0-9.-]*:[0-9]{1,5}\|[A-Za-z_][A-Za-z0-9_]{0,127}/)) {
+        error("В ${field} нужен адрес СЕРВЕР:ПОРТ|ИмяИБ.")
+    }
+    def port = value.substring(value.indexOf(':') + 1, value.indexOf('|')).toInteger()
+    if (port < 1 || port > 65535) {
+        error("В ${field} порт должен быть от 1 до 65535.")
+    }
+    return value.toUpperCase()
+}
+
+def draftTargets(def entries, String field = 'drafts') {
+    if (!(entries instanceof List)) {
+        error("В ${field} нужен список объектов с id и address.")
+    }
+    def ids = []
+    def names = []
+    return entries.collect { draft ->
+        if (!(draft instanceof Map) || !(draft.id instanceof String) || !(draft.id ==~ /[a-z][a-z0-9_-]{0,31}/)
+            || ['mt', 'mt-completed', 'con', 'prn', 'aux', 'nul'].contains(draft.id)
+            || (draft.id ==~ /(?:com|lpt)[0-9]/) || ids.contains(draft.id)) {
+            error("В ${field} нужен уникальный id драфта из строчных латинских букв, цифр, дефиса и подчеркивания. Используйте имя без зарезервированных идентификаторов.")
+        }
+        def address = baseAddress(draft.address, field + '.' + draft.id)
+        def name = address.substring(address.indexOf('|') + 1)
+        if (name == 'NONE' || names.contains(name)) {
+            error("Имя ИБ ${name} в ${field} должно быть уникальным и отличаться от none.")
+        }
+        ids.add(draft.id)
+        names.add(name)
+        [id: draft.id, address: address, name: name]
+    }
+}
+
+def joinPath(String directory, String name) {
+    return directory.endsWith('\\') ? directory + name : directory + '\\' + name
+}
+
+def loadSettings() {
+    def source = windowsPath(env.MECHEL_SETTINGS_FILE ?: '\\\\ukm-sapp108\\ERP_Project\\erp-automation.json', 'MECHEL_SETTINGS_FILE')
+    env.MECHEL_SETTINGS_DIR = "mechel-settings/${env.BUILD_NUMBER}"
+    info("Настройки ERP — ${source}.")
+    def config
+    dir(env.MECHEL_SETTINGS_DIR) {
+        def copyStatus = withEnv(["MECHEL_CONFIG_SOURCE=${source}"]) {
+            bat label: 'Скопировать настройки ERP для запуска', returnStatus: true, script: '''@echo off
+copy /Y "%MECHEL_CONFIG_SOURCE%" "erp-automation.json" >nul
+'''
+        }
+        if (copyStatus != 0) {
+            error("Агент не смог прочитать ${source}. Проверьте наличие файла и права учетной записи Jenkins.")
+        }
+        config = readJSON file: 'erp-automation.json', returnPojo: true
+        env.MECHEL_SETTINGS_SNAPSHOT = pwd() + '/erp-automation.json'
+        env.MECHEL_SCRIPT_LAUNCHER = pwd() + '/run.os'
+    }
+    if (!(config instanceof Map) || !(config.runtime instanceof Map) || !(config.nightly instanceof Map)
+        || !(config.repository instanceof Map) || !(config.platformVersion instanceof String)
+        || !(config.platformVersion ==~ /[0-9]+(\.[0-9]+){3}/)) {
+        error('Проверьте разделы runtime, nightly, repository и platformVersion в erp-automation.json.')
+    }
+    config.drafts = draftTargets(config.drafts)
+    config.nightly.target = baseAddress(config.nightly.target, 'nightly.target')
+    config.nightly.restoreSource = baseAddress(config.nightly.restoreSource, 'nightly.restoreSource')
+    config.nightly.mtTarget = baseAddress(config.nightly.mtTarget, 'nightly.mtTarget')
+    def targets = [config.nightly.target, config.nightly.restoreSource, config.nightly.mtTarget] + config.drafts.collect { it.address }
+    if (targets.toSet().size() != targets.size()) {
+        error('Адреса источника восстановления, целей ночной линии и драфтов должны различаться.')
+    }
+    if (!(config.repository.url instanceof String) || !(config.repository.url ==~ /https?:\/\/[^\/@\s]+\/\S+/)
+        || !(config.repository.credentialId instanceof String) || !config.repository.credentialId.trim()) {
+        error('В repository нужны HTTP(S) URL без учетных данных и ID секрета Git в credentialId.')
+    }
+    if (!windowsPath(config.artifactsRoot, 'artifactsRoot').startsWith('\\\\') || config.artifactsRoot.contains('/')) {
+        error('В artifactsRoot нужен сетевой путь UNC с обратными косыми чертами.')
+    }
+    def runtime = config.runtime
+    def home = windowsPath(runtime.oneScriptRoot, 'runtime.oneScriptRoot')
+    def scripts = windowsPath(runtime.scriptsDirectory ?: joinPath(home, 'api'), 'runtime.scriptsDirectory')
+    def systemLibs = windowsPath(runtime.libraryDirectory ?: joinPath(home, 'lib'), 'runtime.libraryDirectory')
+    def platformBin = joinPath(windowsPath(runtime.platformRoot, 'runtime.platformRoot'), config.platformVersion + '\\bin')
+    def additionalLibs = runtime.additionalLibraryDirectory
+        ? windowsPath(runtime.additionalLibraryDirectory, 'runtime.additionalLibraryDirectory') : ''
+    def interpreterConfig = "lib.system = ${systemLibs}\n"
+    if (additionalLibs) {
+        interpreterConfig += "lib.additional = ${additionalLibs}\n"
+    }
+    dir(env.MECHEL_SETTINGS_DIR) {
+        writeFile file: 'oscript.cfg', text: interpreterConfig, encoding: 'UTF-8'
+        writeFile file: 'run.os', text: 'ЗагрузитьСценарий(ПолучитьПеременнуюСреды("MECHEL_ENTRY_SCRIPT"));\n', encoding: 'UTF-8'
+    }
+    env.OSCRIPT_PATH = windowsPath(runtime.executable ?: joinPath(home, 'bin\\oscript.exe'), 'runtime.executable')
+    env.MECHEL_PREPARE_SCRIPT = joinPath(scripts, 'ПодготовитьФайлыОбновления.os')
+    env.MECHEL_BACKUP_SCRIPT = joinPath(scripts, 'АрхивироватьДрафт.os')
+    env.MECHEL_LOCK_SCRIPT = joinPath(scripts, 'БлокировкаИБ.os')
+    env.MECHEL_BUILD_SCRIPT = joinPath(scripts, 'СобратьКонфигурациюИБ.os')
+    env.MECHEL_ENTERPRISE_SCRIPT = joinPath(scripts, 'ЗапуститьОбработкуИБ.os')
+    env.MECHEL_RESTORE_SCRIPT = joinPath(scripts, 'ВосстановитьИБ.os')
+    env.MECHEL_DIAGNOSTIC_SCRIPT = joinPath(scripts, 'ПроверитьАПИ.os')
+    env.MECHEL_PLUGINS_DIR = windowsPath(runtime.pluginsDirectory ?: joinPath(scripts, 'plugins'), 'runtime.pluginsDirectory')
+    env.MECHEL_UPDATE_EPF = windowsPath(runtime.updateEpf ?: joinPath(systemLibs, 'vanessa-runner\\epf\\ЗакрытьПредприятие.epf'), 'runtime.updateEpf')
+    env.MECHEL_1C_EXE = joinPath(platformBin, '1cv8.exe')
+    env.MECHEL_IBCMD_EXE = joinPath(platformBin, 'ibcmd.exe')
+    env.MECHEL_GIT_URL = config.repository.url
+    env.GIT_CREDENTIALS_ID = config.repository.credentialId
+    env.MECHEL_MAILING_LIST = windowsPath(config.mailingList ?: source.substring(0, source.lastIndexOf('\\') + 1) + 'mailing-list.json', 'mailingList')
+    return config
+}
+
+def removeSettingsSnapshot() {
+    if (env.MECHEL_SETTINGS_DIR) {
+        dir(env.MECHEL_SETTINGS_DIR) { deleteDir() }
+    }
 }
 
 def archiveDraft(String action, String credentialId) {
     if (!credentialId) {
         error('Выберите учетные данные SQL Server в SQL_BACKUP_CREDENTIALS.')
     }
-    def path = 'C:\\OneScript_2\\api\\АрхивироватьДрафт.os'
     def title = action == 'check' ? 'Проверить параметры архивирования' : 'Создать и проверить резервную копию SQL Server'
     withCredentials([usernamePassword(credentialsId: credentialId, usernameVariable: 'MECHEL_SQL_BACKUP_USER',
                                       passwordVariable: 'SQLCMDPASSWORD')]) {
-        oneScript(title, path, action)
+        oneScript(title, env.MECHEL_BACKUP_SCRIPT, action)
     }
 }
 
 def nightlyWorkspace(String target, boolean detailed) {
-    artifactTools()
-    env.MECHEL_LOCK_SCRIPT = 'C:\\OneScript_2\\api\\БлокировкаИБ.os'
-    env.MECHEL_BUILD_SCRIPT = 'C:\\OneScript_2\\api\\СобратьКонфигурациюИБ.os'
-    env.MECHEL_ENTERPRISE_SCRIPT = 'C:\\OneScript_2\\api\\ЗапуститьОбработкуИБ.os'
-    env.MECHEL_RESTORE_SCRIPT = 'C:\\OneScript_2\\api\\ВосстановитьИБ.os'
-    env.MECHEL_PLUGINS_DIR = 'C:\\OneScript_2\\api\\plugins'
-    env.MECHEL_UPDATE_EPF = 'C:\\OneScript_2\\lib\\vanessa-runner\\epf\\ЗакрытьПредприятие.epf'
     env.MECHEL_RESTORE_TARGET = target
     env.MECHEL_RESTORE_MODE = 'prepare'
     env.MECHEL_ENTERPRISE_USER = 'DataExchange'
@@ -155,15 +263,15 @@ def startBundleUse(String consumer, boolean completeSelection = true) {
     env.MECHEL_BUNDLE_COMPLETE_SELECTION = completeSelection.toString()
 }
 
-def restoreNightly(String tokenId, String passwordId) {
-    withEnv(['MECHEL_RESTORE_SOURCE=UKM-SAPP163:1541|ERP_YKUZ', 'MECHEL_RESTORE_MAKE_COPY=false',
+def restoreNightly(String source, String tokenId, String passwordId) {
+    withEnv(["MECHEL_RESTORE_SOURCE=${source}", 'MECHEL_RESTORE_MAKE_COPY=false',
              'MECHEL_RESTORE_MODE=restore', 'MECHEL_RESTORE_GUID=', 'MECHEL_RESTORE_OSNAME=',
              'MECHEL_RESTORE_WAIT_MINUTES=120', 'MECHEL_RESTORE_GUID_FILE=restore-guid.txt']) {
         oneScript('Проверить адреса восстановления', env.MECHEL_RESTORE_SCRIPT, 'check')
         withCredentials([string(credentialsId: tokenId, variable: 'MECHEL_API_TOKEN')]) {
             withEnv(['MECHEL_RESTORE_USER=DataExchange']) {
                 withCredentials([string(credentialsId: passwordId, variable: 'MECHEL_ENTERPRISE_PASSWORD')]) {
-                    oneScript('Создать заявку из копии ERP_YKUZ', env.MECHEL_RESTORE_SCRIPT, 'create')
+                    oneScript('Создать заявку на восстановление ночной базы', env.MECHEL_RESTORE_SCRIPT, 'create')
                 }
             }
             def guid = readFile(file: 'restore-guid.txt', encoding: 'UTF-8').trim()
@@ -214,7 +322,7 @@ def readNightlyManifest(String job, String requestedBuild = '') {
     copyArtifacts projectName: job, filter: 'mechel-nightly/*/nightly-build.json', flatten: true,
         selector: buildNumber ? specific(buildNumber) : upstream(fallbackToLastSuccessful: false)
     def manifest = readJSON file: 'nightly-build.json', returnPojo: true
-    if (!(manifest instanceof Map) || manifest.version != 1 || !manifest.job || !(manifest.build ==~ /[1-9][0-9]*/)
+    if (!(manifest instanceof Map) || !(manifest.version in [1, 2]) || !manifest.job || !(manifest.build ==~ /[1-9][0-9]*/)
         || (!(manifest.commit ==~ /(?:[0-9a-f]{40}|[0-9a-f]{64})/)
             && !(manifest.selection == 'none' && manifest.commit == ''))
         || !(manifest.selection in ['none', 'cf', 'cfe', 'both'])
@@ -223,8 +331,28 @@ def readNightlyManifest(String job, String requestedBuild = '') {
         || !(manifest.draftMaintenance instanceof Boolean)) {
         error('Некорректный манифест nightly-build.json. Проверьте указанную сборку-источник.')
     }
+    if (manifest.version == 2) {
+        manifest.mtTarget = baseAddress(manifest.mtTarget, 'nightly-build.json/mtTarget')
+        manifest.drafts = draftTargets(manifest.drafts, 'nightly-build.json/drafts')
+    }
     info("Сборка develop ${manifest.job} #${manifest.build}, коммит ${manifest.commit ?: 'без checkout'}, файлы ${manifest.selection}.")
     return manifest
+}
+
+def legacyDraftTargets(def bundle, List configuredDrafts) {
+    def policy = withEnv(["MECHEL_ARTIFACT_ID=${bundle.bundle}"]) {
+        oneScript('Прочитать список получателей старого комплекта', env.MECHEL_PREPARE_SCRIPT, 'bundle-policy', true).trim()
+    }
+    if (!policy) {
+        info('Старый комплект без списка получателей. Используются драфты из текущих настроек.')
+        return configuredDrafts
+    }
+    def ids = policy.split(',').toList().findAll { it != 'mt' }
+    def targets = configuredDrafts.findAll { ids.contains(it.id) }
+    if (targets.size() != ids.size()) {
+        error('В настройках отсутствуют драфты, ожидаемые старым комплектом. Проверьте id в drafts.')
+    }
+    return targets
 }
 
 def archiveNightlyManifest() {
@@ -269,4 +397,5 @@ for %%F in (1Cv8.cf Mechel.cfe fm_release_draft.epf draft-backup.sql) do (
         }
     }
     notifyResult('dev', currentBuild.description ?: '')
+    removeSettingsSnapshot()
 }

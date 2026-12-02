@@ -1,6 +1,6 @@
 @Library('1c-utils') _
 
-def configuredTarget = 'UKM-SAPP124:6541|ERP_UNION_NIGHTLY'
+def settings
 
 def gitChanges(String sourcePath, String baseline, String lookback) {
     return withEnv(["MECHEL_GIT_PATH=${sourcePath}", "MECHEL_GIT_BASELINE=${baseline}", "MECHEL_GIT_LOOKBACK=${lookback}"]) {
@@ -34,9 +34,9 @@ pipeline {
         booleanParam(name: 'FORCE_BUILD', defaultValue: false, description: 'Собрать выбранные CF и CFE при отсутствии изменений.')
         booleanParam(name: 'CREATE_CF', defaultValue: true, description: 'Собирать основную конфигурацию при изменениях src/cf.')
         booleanParam(name: 'CREATE_EXT', defaultValue: true, description: 'Собирать Mechel при изменениях src/cfe/Mechel.')
-        booleanParam(name: 'LOAD_CF', defaultValue: true, description: 'Применить собранную CF в ERP_UNION_NIGHTLY.')
+        booleanParam(name: 'LOAD_CF', defaultValue: true, description: 'Применить собранную CF в ночной базе.')
         booleanParam(name: 'LOAD_EXT', defaultValue: true, description: 'Проверить применимость и установить собранное расширение.')
-        booleanParam(name: 'RESTORE_COPY', defaultValue: false, description: 'Заменить ERP_UNION_NIGHTLY доступной копией ERP_YKUZ и установить пароль DataExchange из ENTERPRISE_PASSWORD.')
+        booleanParam(name: 'RESTORE_COPY', defaultValue: false, description: 'Восстановить ночную базу из источника, указанного в erp-automation.json, и установить пароль DataExchange.')
         booleanParam(name: 'NEED_FIRST_MAINTENCE', defaultValue: false, description: 'Создать пользователей Разработчик и Аналитик через fm_develop.epf из api/plugins.')
         booleanParam(name: 'SETUP_TOOLKIT', defaultValue: false, description: 'Установить Infostart Toolkit при его отсутствии и назначить его роль DataExchange, Разработчику и Аналитику.')
         booleanParam(name: 'INSTALL_YAXUNIT', defaultValue: false, description: 'Установить или обновить YAxUnit из api/plugins/YAxUnit.cfe.')
@@ -58,7 +58,8 @@ pipeline {
         stage('Подготовка параметров') {
             steps {
                 script {
-                    mechelCi.nightlyWorkspace(configuredTarget, params.ENABLE_LOG)
+                    settings = mechelCi.loadSettings()
+                    mechelCi.nightlyWorkspace(settings.nightly.target, params.ENABLE_LOG)
                     env.MECHEL_ERP_COMMIT = ''
                     env.MECHEL_BUILD_SELECTION = 'none'
                     env.MECHEL_INSTALL_SELECTION = 'none'
@@ -95,7 +96,7 @@ git config --local core.longpaths true
 '''
                         def checkoutResult = checkout([$class: 'GitSCM', branches: [[name: '*/develop']],
                             extensions: [[$class: 'CloneOption', timeout: 90], [$class: 'CheckoutOption', timeout: 90]],
-                            userRemoteConfigs: [[url: 'http://UKM-SAPP115/mechel/erp.git', credentialsId: 'JenkinsReader']]])
+                            userRemoteConfigs: [[url: env.MECHEL_GIT_URL, credentialsId: env.GIT_CREDENTIALS_ID]]])
                         env.MECHEL_ERP_COMMIT = checkoutResult.GIT_COMMIT
                         def baseline = checkoutResult.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: (env.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: '')
                         def hash = /(?:[0-9a-f]{40}|[0-9a-f]{64})/
@@ -174,14 +175,14 @@ git config --local core.longpaths true
                 }
             }
         }
-        stage('Восстановление ночной базы из ERP_YKUZ') {
+        stage('Восстановление ночной базы') {
             when { expression { params.RESTORE_COPY } }
             options { timeout(time: 125, unit: 'MINUTES') }
             steps { dir(env.MECHEL_RUN_DIR) { script {
-                mechelCi.restoreNightly(params.TOKEN, params.ENTERPRISE_PASSWORD)
+                mechelCi.restoreNightly(settings.nightly.restoreSource, params.TOKEN, params.ENTERPRISE_PASSWORD)
             } } }
         }
-        stage('Подготовка ERP_UNION_NIGHTLY') {
+        stage('Подготовка ночной базы') {
             when { expression { env.MECHEL_PREPARE_NIGHTLY == 'true' } }
             options { timeout(time: 165, unit: 'MINUTES') }
             stages {
@@ -262,13 +263,14 @@ git config --local core.longpaths true
                 script {
                     dir(env.MECHEL_RUN_DIR) {
                         if (env.MECHEL_BUILD_SELECTION != 'none') {
-                            def policy = params.UPDATE_DRAFT ? 'mt,' + mechelCi.draftBases().values().collect { it.consumer }.join(',') : 'mt'
+                            def policy = (['mt'] + (params.UPDATE_DRAFT ? settings.drafts.collect { it.id } : [])).join(',')
                             withEnv(["MECHEL_BUNDLE_POLICY=${policy}"]) {
                                 mechelCi.oneScript('Опубликовать комплект этой сборки и файлы для разработчиков', env.MECHEL_PREPARE_SCRIPT, 'publish')
                             }
                         }
                         writeJSON file: 'nightly-build.json', json: [
-                            version: 1, job: env.JOB_NAME, build: env.BUILD_NUMBER, commit: env.MECHEL_ERP_COMMIT ?: '',
+                            version: 2, job: env.JOB_NAME, build: env.BUILD_NUMBER, commit: env.MECHEL_ERP_COMMIT ?: '',
+                            mtTarget: settings.nightly.mtTarget, drafts: settings.drafts,
                             bundle: env.MECHEL_BUILD_SELECTION == 'none' ? '' : env.MECHEL_ARTIFACT_ID,
                             selection: env.MECHEL_BUILD_SELECTION, updateDraft: params.UPDATE_DRAFT,
                             draftMaintenance: params.DRAFT_FIRST_MAINTENANCE, detailed: params.ENABLE_LOG

@@ -23,10 +23,13 @@ pipeline {
         stage('Получение манифеста сборки develop') {
             steps {
                 script {
-                    def target = 'UKM-SAPP124:7541|ERP_MT_DEVELOP'
+                    def target = mechelCi.loadSettings().nightly.mtTarget
                     mechelCi.nightlyWorkspace(target, params.ENABLE_LOG)
                     dir(env.MECHEL_RUN_DIR) {
                         def bundle = mechelCi.readNightlyManifest('01_erp_develop_build', params.SOURCE_BUILD)
+                        if (bundle.version == 2 && bundle.mtTarget != target) {
+                            error('Адрес базы МТ изменился после публикации комплекта. Выберите новый комплект.')
+                        }
                         env.MECHEL_ARTIFACT_ID = bundle.bundle
                         env.MECHEL_LOG_LEVEL = params.ENABLE_LOG || bundle.detailed ? 'DEBUG' : 'INFO'
                         env.MECHEL_BUILD_SELECTION = bundle.selection

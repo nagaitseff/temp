@@ -10,8 +10,7 @@ pipeline {
     parameters {
         string(name: 'LABEL', defaultValue: 'erp_325', description: 'Метка Windows-агента Jenkins.')
         string(name: 'SOURCE_BUILD', defaultValue: '', description: 'Номер сборки 03_erp_trigger_release_drafts. При автоматическом запуске берется вызвавшая сборка.')
-        choice(name: 'BASE_NAME', choices: ['none', 'ERP_YKUZ_RELEASE_DRAFT', 'ERP_KGOK_RELEASE_DRAFT', 'ERP_YU_RELEASE_DRAFT', 'ERP_MOD_KNIGA_EN_2'],
-            description: 'Драфт-база для обновления.')
+        string(name: 'BASE_NAME', defaultValue: '', description: 'Имя драфт-базы из erp-automation.json. При автозапуске передает джоба 03.')
         booleanParam(name: 'NEED_BACKUP', defaultValue: true, description: 'После блокировки создать и проверить резервную копию SQL Server перед изменениями базы.')
         booleanParam(name: 'LOAD_CF', defaultValue: false, description: 'Загрузить основную конфигурацию из комплекта.')
         booleanParam(name: 'LOAD_EXT', defaultValue: false, description: 'Загрузить и проверить Mechel.cfe из комплекта.')
@@ -29,15 +28,20 @@ pipeline {
         stage('Получение манифеста сборки develop') {
             steps {
                 script {
-                    def draft = mechelCi.draftBases()[params.BASE_NAME]
+                    def settings = mechelCi.loadSettings()
+                    def requestedBase = params.BASE_NAME?.trim()?.toUpperCase()
+                    def draft = settings.drafts.find { it.name == requestedBase }
                     if (!draft) {
-                        error('Выберите драфт-базу в BASE_NAME.')
+                        error("Укажите в BASE_NAME одну из настроенных баз. Доступны ${settings.drafts.collect { it.name }.join(', ')}.")
                     }
                     def target = draft.address
                     mechelCi.nightlyWorkspace(target, params.ENABLE_LOG)
                     env.MECHEL_DRAFT_CONSUMER = draft.consumer
                     dir(env.MECHEL_RUN_DIR) {
                         def bundle = mechelCi.readNightlyManifest('03_erp_trigger_release_drafts', params.SOURCE_BUILD)
+                        if (bundle.version == 2 && !bundle.drafts.any { it.id == draft.id && it.address == draft.address }) {
+                            error('Драфт отсутствует в манифесте комплекта или его id либо адрес изменились. Выберите новый комплект.')
+                        }
                         env.MECHEL_ARTIFACT_ID = bundle.bundle
                         env.MECHEL_LOG_LEVEL = params.ENABLE_LOG || bundle.detailed ? 'DEBUG' : 'INFO'
                         if ((params.LOAD_CF && !(bundle.selection in ['cf', 'both']))

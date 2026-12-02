@@ -54,11 +54,12 @@ def verify_bundles(run, scripts, agent):
     assert (develop / "1Cv8.cf").read_bytes() == b"first CF"
     run(script, "fetch", second, success=False)
 
-    third = context | {"MECHEL_ARTIFACT_ID": "c" * 32, "MECHEL_BUILD_SELECTION": "cf", "MECHEL_BUNDLE_POLICY": "mt"}
+    third = context | {"MECHEL_ARTIFACT_ID": "c" * 32, "MECHEL_BUILD_SELECTION": "cf", "MECHEL_BUNDLE_POLICY": "mt,extra-05"}
     run(script, "publish", third)
     assert (develop / "1Cv8.cf").read_bytes() == b"second CF"
     assert (develop / "Mechel.cfe").read_bytes() == b"first CFE"
     assert not list(develop.glob(".nightly-*.tmp"))
+    assert run(script, "bundle-policy", third).strip() == "mt,extra-05"
 
     receiver = agent / "receiver"
     receiver.mkdir()
@@ -101,8 +102,10 @@ def verify_cleanup(run, script, context, partial, completed, share):
     assert (done / "state" / "mt.txt").read_text(encoding="utf-8") == "active"
     put_status(completed, "mt", "success")
     assert (done / "state" / "mt.txt").read_text(encoding="utf-8") == "success"
+    put_status(completed, "extra-05", "success")
     age(done / "ready.txt", 4)
     age(done / "state" / "mt.txt", 4)
+    age(done / "state" / "extra-05.txt", 4)
     age(partial / "1Cv8.cf", 3)
     age(partial, 3)
     old_staging = make_file(develop / (".nightly-" + "b" * 32 + "-1Cv8.cf.tmp"), 3)
@@ -115,6 +118,8 @@ def verify_cleanup(run, script, context, partial, completed, share):
     mt_failed_drafts_queued = fixture("3", "mt,ykuz,yu,kgok", {"mt": "failed"}, 18)
     mt_failed_without_drafts = fixture("4", "mt", {"mt": "failed"}, 15)
     kniga_queued = fixture("5", "mt,ykuz,yu,kgok,kniga", {name: "success" for name in ("mt", "ykuz", "yu", "kgok")}, 18)
+    extra_queued = fixture("6", "mt,extra-05", {"mt": "success"}, 18)
+    extra_manual_active = fixture("7", "mt", {"mt": "success", "extra-05": "active"}, 18)
     protected = make_file(develop / "legacy.cf", 100)
     mixed_old = make_file(share / "feature" / "ERP-124" / "mechel & ! %.cfe", 8)
     mixed_fresh = make_file(share / "feature" / "ERP-124" / "new.cfe", 2)
@@ -126,7 +131,8 @@ def verify_cleanup(run, script, context, partial, completed, share):
                    check=True, capture_output=True, timeout=15)
 
     to_delete = (done, partial, old_staging, failed, drafts_complete, mt_failed_without_drafts, mixed_old, obsolete.parent.parent)
-    to_keep = (pending, active, failed_recently, mt_failed_drafts_queued, kniga_queued, protected, mixed_fresh, root_file, unrelated)
+    to_keep = (pending, active, failed_recently, mt_failed_drafts_queued, kniga_queued, extra_queued,
+               extra_manual_active, protected, mixed_fresh, root_file, unrelated)
     report = run(script, "cleanup-report", context)
     assert all(path.exists() for path in to_delete + to_keep), report
     assert "старше 7 суток" in report and "14 суток" in report and "3 суток" in report, report
@@ -218,17 +224,26 @@ def main():
     base = Path(__file__).resolve().parents[3]
     with tempfile.TemporaryDirectory(prefix="mechel-nightly-test-") as folder:
         agent = Path(folder)
-        scripts = agent / "api"
+        scripts = agent / "installed scripts"
         scripts.mkdir()
+        source_lib = base / "Библиотека" / "mechel"
+        packages = agent / "relocated library"
+        installed = packages / "mechel"
         for name in ("api", "src"):
-            shutil.copytree(base / "Библиотека" / "mechel" / name, agent / "lib" / "mechel" / name)
+            shutil.copytree(source_lib / name, installed / name)
+        shutil.copy2(source_lib / "package-loader.os", installed)
         shutil.copy2(base / "Скрипты" / "ПодготовкаИБ" / "БлокировкаИБ.os", scripts)
         shutil.copy2(base / "Скрипты" / "НочнаяСборкаERP" / "ПодготовитьФайлыОбновления.os", scripts)
+        snapshot = agent / "settings snapshot"
+        snapshot.mkdir()
+        (snapshot / "oscript.cfg").write_text(f"lib.additional = {packages}\n", encoding="utf-8")
+        launcher = snapshot / "run.os"
+        launcher.write_text('ЗагрузитьСценарий(ПолучитьПеременнуюСреды("MECHEL_ENTRY_SCRIPT"));\n', encoding="utf-8")
 
         def run(script, action, values, success=True):
             result = subprocess.run(
-                [args.oscript, "-encoding=utf-8", str(script), action],
-                env=os.environ | values,
+                [args.oscript, "-encoding=utf-8", str(launcher), action],
+                env=os.environ | values | {"MECHEL_ENTRY_SCRIPT": str(script)},
                 cwd=agent,
                 capture_output=True,
                 encoding="utf-8",

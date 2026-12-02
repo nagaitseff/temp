@@ -19,7 +19,7 @@ pipeline {
         stage('Проверка сроков хранения артефактов ERP') {
             steps {
                 script {
-                    mechelCi.artifactTools()
+                    mechelCi.loadSettings()
                     env.MECHEL_CLEANUP_DIR = "mechel-cleanup/${env.BUILD_NUMBER}"
                     currentBuild.description = params.APPLY_CHANGES ? 'Очистка артефактов ERP' : 'Отчет о сроках хранения ERP'
                     dir(env.MECHEL_CLEANUP_DIR) {
@@ -41,6 +41,9 @@ pipeline {
         }
         failure {
             script { mechelCi.notifyResult('dev', currentBuild.description ?: 'Ошибка очистки артефактов ERP') }
+        }
+        cleanup {
+            script { mechelCi.removeSettingsSnapshot() }
         }
     }
 }

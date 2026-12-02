@@ -1,3 +1,5 @@
+@Library('1c-utils') _
+
 pipeline {
     agent { label "${params.LABEL}" }
 
@@ -7,7 +9,7 @@ pipeline {
         string(name: 'LABEL', defaultValue: 'erp_nightly', description: 'Windows-агент Jenkins')
         string(name: 'MECHEL_TEST_INFOBASE', defaultValue: '', description: 'Имя тестовой ИБ или СЕРВЕР:ПОРТ|ИмяИБ')
         choice(name: 'MECHEL_SOURCE', choices: ['agent', 'checkout'],
-               description: 'agent — C:\\OneScript_2; checkout — исходники из SCM')
+               description: 'agent — установленная библиотека по настройкам ERP; checkout — исходники из SCM')
         credentials(
             name: 'TOKEN',
             credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
@@ -29,8 +31,8 @@ pipeline {
                         error('Выберите Secret text в параметре TOKEN.')
                     }
 
-                    def engine = 'C:\\OneScript_2\\bin\\oscript.exe'
-                    def scriptPath = 'C:\\OneScript_2\\api\\ПроверитьАПИ.os'
+                    mechelCi.loadSettings()
+                    def scriptPath = env.MECHEL_DIAGNOSTIC_SCRIPT
                     def sourceMode = params.MECHEL_SOURCE ?: 'agent'
                     if (sourceMode == 'checkout') {
                         checkout scm
@@ -38,26 +40,25 @@ pipeline {
                         if (!fileExists(scriptPath)) {
                             scriptPath = 'Скрипты\\' + scriptPath
                         }
-                    }
-                    if (!fileExists(engine)) {
-                        error("OneScript не найден по пути ${engine}.")
+                        scriptPath = pwd() + '/' + scriptPath
                     }
                     if (!fileExists(scriptPath)) {
                         error("Скрипт не найден по пути ${scriptPath}. Проверьте MECHEL_SOURCE и размещение файлов.")
                     }
                     echo "Режим ${sourceMode}. Скрипт ${scriptPath}."
 
-                    withEnv(['MECHEL_TEST_INFOBASE=' + testBase, 'MECHEL_TEST_SCRIPT=' + scriptPath,
-                             'MECHEL_OSCRIPT=' + engine]) {
+                    withEnv(['MECHEL_TEST_INFOBASE=' + testBase]) {
                         withCredentials([string(credentialsId: params.TOKEN, variable: 'MECHEL_API_TOKEN')]) {
-                            bat encoding: 'UTF-8', script: '''@echo off
-chcp 65001 >nul
-"%MECHEL_OSCRIPT%" -encoding=utf-8 "%MECHEL_TEST_SCRIPT%"
-'''
+                            mechelCi.oneScript('Проверить API оркестратора', scriptPath)
                         }
                     }
                 }
             }
+        }
+    }
+    post {
+        cleanup {
+            script { mechelCi.removeSettingsSnapshot() }
         }
     }
 }

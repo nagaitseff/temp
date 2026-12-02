@@ -1,6 +1,25 @@
 {
   "artifactsRoot": "\\\\ukm-sapp108\\artifacts\\origin",
   "platformVersion": "8.3.27.2342",
+  "runtime": {
+    "oneScriptRoot": "C:\\OneScript_2",
+    "platformRoot": "C:\\Program Files\\1cv8"
+  },
+  "repository": {
+    "url": "http://UKM-SAPP115/mechel/erp.git",
+    "credentialId": "JenkinsReader"
+  },
+  "nightly": {
+    "target": "UKM-SAPP124:6541|ERP_UNION_NIGHTLY",
+    "restoreSource": "UKM-SAPP163:1541|ERP_YKUZ",
+    "mtTarget": "UKM-SAPP124:7541|ERP_MT_DEVELOP"
+  },
+  "drafts": [
+    {"id": "ykuz", "address": "UKM-SAPP123:2541|ERP_YKUZ_RELEASE_DRAFT"},
+    {"id": "yu", "address": "UKM-SAPP123:7541|ERP_YU_RELEASE_DRAFT"},
+    {"id": "kgok", "address": "UKM-SAPP123:8541|ERP_KGOK_RELEASE_DRAFT"},
+    {"id": "kniga", "address": "UKM-SAPP24:2541|ERP_MOD_KNIGA_EN_2"}
+  ],
   "draftBackup": {
     "sqlServer": "ukm-sdbs132",
     "sqlcmd": "C:\\tools\\sqlcmd\\sqlcmd.exe",

@@ -1,5 +1,7 @@
 @Library('1c-utils') _
 
+def targets = []
+
 pipeline {
     agent { label params.LABEL }
     options {
@@ -21,28 +23,31 @@ pipeline {
         stage('Получение манифеста сборки develop') {
             steps {
                 script {
+                    def settings = mechelCi.loadSettings()
                     mechelCi.nightlyWorkspace('', false)
                     dir(env.MECHEL_RUN_DIR) {
                         def bundle = mechelCi.readNightlyManifest('01_erp_develop_build', params.SOURCE_BUILD)
                         env.MECHEL_BUILD_SELECTION = bundle.selection
-                        env.MECHEL_UPDATE_DRAFT = bundle.updateDraft.toString()
                         env.MECHEL_DRAFT_MAINTENANCE = bundle.draftMaintenance.toString()
                         env.MECHEL_DRAFT_VERBOSE = bundle.detailed.toString()
+                        if (bundle.selection != 'none' && bundle.updateDraft) {
+                            targets = bundle.version == 2 ? bundle.drafts : mechelCi.legacyDraftTargets(bundle, settings.drafts)
+                        }
                         currentBuild.description = "Комплект develop #${bundle.build}, ${bundle.selection}"
                     }
                     mechelCi.archiveNightlyManifest()
-                    if (env.MECHEL_BUILD_SELECTION == 'none' || env.MECHEL_UPDATE_DRAFT != 'true') {
+                    if (!targets) {
                         mechelCi.info('Обновление драфтов не требуется для этого комплекта.')
                     }
                 }
             }
         }
         stage('Постановка обновлений драфт-баз в очередь') {
-            when { expression { env.MECHEL_UPDATE_DRAFT == 'true' && env.MECHEL_BUILD_SELECTION != 'none' } }
+            when { expression { !targets.isEmpty() } }
             steps {
                 script {
-                    def bases = mechelCi.draftBases().keySet().toList()
-                    bases.eachWithIndex { base, index ->
+                    targets.eachWithIndex { target, index ->
+                        def base = target.name
                         if (index > 0) {
                             mechelCi.info("Пауза 5 минут перед постановкой ${base} в очередь.")
                             sleep time: 5, unit: 'MINUTES'
@@ -65,7 +70,10 @@ pipeline {
     }
     post {
         cleanup {
-            script { mechelCi.notifyResult('dev', currentBuild.description ?: '') }
+            script {
+                mechelCi.notifyResult('dev', currentBuild.description ?: '')
+                mechelCi.removeSettingsSnapshot()
+            }
         }
     }
 }

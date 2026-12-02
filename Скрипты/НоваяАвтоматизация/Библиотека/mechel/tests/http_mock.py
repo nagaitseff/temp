@@ -149,9 +149,11 @@ def main() -> int:
         library = agent / "lib" / "mechel"
         for subdir in ("api", "src"):
             shutil.copytree(here.parent / subdir, library / subdir)
+        shutil.copy2(here.parent / "package-loader.os", library)
         installed_library = str(library.resolve())
         installed_script = agent / "api" / "ПроверитьАПИ.os"
         installed_script.parent.mkdir()
+        (installed_script.parent / "oscript.cfg").write_text(f"lib.additional = {library.parent}\n", encoding="utf-8")
         shutil.copy2(examples / "НаАгенте" / installed_script.name, installed_script)
 
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:

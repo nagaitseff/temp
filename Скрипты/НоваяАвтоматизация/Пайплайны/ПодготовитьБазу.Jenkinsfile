@@ -1,12 +1,11 @@
+@Library('1c-utils') _
+
 def runRestoreScript(String action, String title) {
     def restoreUser = action == 'create' ? env.MECHEL_ENTERPRISE_USER : ''
-    withEnv(['MECHEL_RESTORE_ACTION=' + action, 'MECHEL_RESTORE_USER=' + restoreUser,
+    withEnv(['MECHEL_RESTORE_USER=' + restoreUser,
              'MECHEL_RESTORE_OSNAME=', 'MECHEL_ENTERPRISE_PASSWORD=']) {
         def run = {
-            bat label: title, encoding: 'UTF-8', script: '''@echo off
-chcp 65001 >nul
-"%MECHEL_OSCRIPT%" -encoding=utf-8 "%MECHEL_RESTORE_SCRIPT%" "%MECHEL_RESTORE_ACTION%"
-'''
+            mechelCi.oneScript(title, env.MECHEL_RESTORE_SCRIPT, action)
         }
         if (action == 'check') {
             run()
@@ -23,24 +22,16 @@ chcp 65001 >nul
 }
 
 def runLockScript(String action, String title) {
-    withEnv(['MECHEL_LOCK_ACTION=' + action]) {
-        withCredentials([string(credentialsId: params.TOKEN, variable: 'MECHEL_API_TOKEN')]) {
-            bat label: title, encoding: 'UTF-8', script: '''@echo off
-chcp 65001 >nul
-"%MECHEL_OSCRIPT%" -encoding=utf-8 "%MECHEL_LOCK_SCRIPT%" "%MECHEL_LOCK_ACTION%"
-'''
-        }
+    withCredentials([string(credentialsId: params.TOKEN, variable: 'MECHEL_API_TOKEN')]) {
+        mechelCi.oneScript(title, env.MECHEL_LOCK_SCRIPT, action)
     }
 }
 
 def runBuildScript(String action, String title) {
     def outputDir = pwd() + '/' + env.MECHEL_RUN_DIR
-    withEnv(['MECHEL_BUILD_ACTION=' + action, 'MECHEL_CONFIG_DIR=' + outputDir]) {
+    withEnv(['MECHEL_CONFIG_DIR=' + outputDir]) {
         dir(env.MECHEL_ERP_DIR) {
-            bat label: title, encoding: 'UTF-8', script: '''@echo off
-chcp 65001 >nul
-"%MECHEL_OSCRIPT%" -encoding=utf-8 "%MECHEL_BUILD_SCRIPT%" "%MECHEL_BUILD_ACTION%"
-'''
+            mechelCi.oneScript(title, env.MECHEL_BUILD_SCRIPT, action)
         }
     }
 }
@@ -73,14 +64,11 @@ exit /b %cleanupFailed%
 
 def runEnterpriseScript(String action, String title, String logFile = 'fm-release.log') {
     def outputDir = pwd() + '/' + env.MECHEL_RUN_DIR
-    withEnv(['MECHEL_ENTERPRISE_ACTION=' + action, 'MECHEL_CONFIG_DIR=' + outputDir,
+    withEnv(['MECHEL_CONFIG_DIR=' + outputDir,
              'MECHEL_ENTERPRISE_LOG=' + outputDir + '/' + logFile]) {
         def run = {
             def invoke = {
-                bat label: title, encoding: 'UTF-8', script: '''@echo off
-chcp 65001 >nul
-"%MECHEL_OSCRIPT%" -encoding=utf-8 "%MECHEL_ENTERPRISE_SCRIPT%" "%MECHEL_ENTERPRISE_ACTION%"
-'''
+                mechelCi.oneScript(title, env.MECHEL_ENTERPRISE_SCRIPT, action)
             }
             if (action == 'check' || action == 'run') {
                 dir(env.MECHEL_ERP_DIR) { invoke() }
@@ -127,11 +115,11 @@ def resolveToolkitFiles() {
     def repositoryDir = ['plugins', 'НоваяАвтоматизация/plugins'].find {
         fileExists(it + '/НастроитьInfostartToolkit.epf')
     }
-    def toolkitDir = repositoryDir ? pwd() + '/' + repositoryDir : 'C:\\OneScript_2\\api\\plugins'
+    def toolkitDir = repositoryDir ? pwd() + '/' + repositoryDir : env.MECHEL_PLUGINS_DIR
     env.MECHEL_TOOLKIT_EPF = toolkitDir + '/НастроитьInfostartToolkit.epf'
     env.MECHEL_TOOLKIT_CFE = toolkitDir + '/InfostartToolkitCORP.cfe'
     if (!fileExists(env.MECHEL_TOOLKIT_EPF)) {
-        error('Для настройки Toolkit положите НастроитьInfostartToolkit.epf и InfostartToolkitCORP.cfe в C:\\OneScript_2\\api\\plugins.')
+        error("Для настройки Toolkit положите НастроитьInfostartToolkit.epf и InfostartToolkitCORP.cfe в ${toolkitDir}.")
     }
 }
 
@@ -160,7 +148,7 @@ git config --local core.longpaths true
                 ],
                 userRemoteConfigs: [[
                     name: 'origin',
-                    url: 'http://UKM-SAPP115/mechel/erp.git',
+                    url: env.MECHEL_GIT_URL,
                     credentialsId: env.GIT_CREDENTIALS_ID,
                     refspec: '+refs/heads/' + branch + ':' + remoteRef
                 ]]
@@ -269,24 +257,16 @@ pipeline {
     }
 
     environment {
-        MECHEL_OSCRIPT = 'C:\\OneScript_2\\bin\\oscript.exe'
-        MECHEL_RESTORE_SCRIPT = 'C:\\OneScript_2\\api\\ВосстановитьИБ.os'
-        MECHEL_LOCK_SCRIPT = 'C:\\OneScript_2\\api\\БлокировкаИБ.os'
-        MECHEL_BUILD_SCRIPT = 'C:\\OneScript_2\\api\\СобратьКонфигурациюИБ.os'
-        MECHEL_ENTERPRISE_SCRIPT = 'C:\\OneScript_2\\api\\ЗапуститьОбработкуИБ.os'
-        MECHEL_1C_EXE = 'C:\\Program Files\\1cv8\\8.3.27.2342\\bin\\1cv8.exe'
-        MECHEL_IBCMD_EXE = 'C:\\Program Files\\1cv8\\8.3.27.2342\\bin\\ibcmd.exe'
         MECHEL_EPF_FILE = 'tools/OS/fm_release.epf'
-        MECHEL_UPDATE_EPF = 'C:\\OneScript_2\\lib\\vanessa-runner\\epf\\ЗакрытьПредприятие.epf'
         MECHEL_ERP_DIR = 'erp-source'
         MECHEL_SESSION_PERMISSION_CODE = '789789789'
-        GIT_CREDENTIALS_ID = 'JenkinsReader'
     }
 
     stages {
         stage('Проверка параметров') {
             steps {
                 script {
+                    mechelCi.loadSettings()
                     // Для настроек, сохранённых прежним Jenkinsfile.
                     def mode = params.RESTORE_MODE == 'restore' ? 'prepare' : (params.RESTORE_MODE ?: 'prepare')
                     def restoreCopy = mode == 'prepare' && params.RESTORE_COPY
@@ -302,8 +282,8 @@ pipeline {
                         (!waitMinutes || !(waitMinutes ==~ /[1-9][0-9]*/) || !waitMinutes.isInteger())) {
                         error('WAIT_TIMEOUT_MINUTES должен быть положительным целым числом.')
                     }
-                    if (!fileExists(env.MECHEL_OSCRIPT)) {
-                        error('Проверьте наличие OneScript на агенте в C:\\OneScript_2.')
+                    if (!fileExists(env.OSCRIPT_PATH)) {
+                        error("OneScript не найден по пути ${env.OSCRIPT_PATH}.")
                     }
                     if ((mode == 'wait' || restoreCopy) && !fileExists(env.MECHEL_RESTORE_SCRIPT)) {
                         error('Проверьте наличие ВосстановитьИБ.os на агенте.')
@@ -343,10 +323,10 @@ pipeline {
                         error('Укажите ENTERPRISE_USER и выберите Secret Text в ENTERPRISE_PASSWORD.')
                     }
                     if (!fileExists(env.MECHEL_ENTERPRISE_SCRIPT) || !fileExists(env.MECHEL_LOCK_SCRIPT)) {
-                        error('Проверьте ЗапуститьОбработкуИБ.os и БлокировкаИБ.os в C:\\OneScript_2\\api на агенте.')
+                        error("На агенте нужны ${env.MECHEL_ENTERPRISE_SCRIPT} и ${env.MECHEL_LOCK_SCRIPT}.")
                     }
                     if (build && (!fileExists(env.MECHEL_BUILD_SCRIPT) || !fileExists(env.MECHEL_IBCMD_EXE))) {
-                        error('Для сборки нужны СобратьКонфигурациюИБ.os и ibcmd.exe 8.3.27.2342 на агенте.')
+                        error("Для сборки нужны ${env.MECHEL_BUILD_SCRIPT} и ${env.MECHEL_IBCMD_EXE}.")
                     }
                     if (update && !fileExists(env.MECHEL_UPDATE_EPF)) {
                         error('Для монопольного обновления нужна обработка vanessa-runner ЗакрытьПредприятие.epf на агенте.')
@@ -580,6 +560,7 @@ pipeline {
                     }
                 }
                 sendBuildNotification()
+                mechelCi.removeSettingsSnapshot()
             }
         }
     }

@@ -76,8 +76,10 @@ def main():
         agent = Path(folder)
         for part in ("api", "src"):
             shutil.copytree(library / part, agent / "lib" / "mechel" / part)
+        shutil.copy2(library / "package-loader.os", agent / "lib" / "mechel")
         script = agent / "api" / "ВосстановитьИБ.os"
         script.parent.mkdir()
+        (script.parent / "oscript.cfg").write_text(f"lib.additional = {agent / 'lib'}\n", encoding="utf-8")
         shutil.copy2(here.parent / script.name, script)
         shutil.copy2(here.parent / "ЗащитаПриемника.os", script.parent)
 

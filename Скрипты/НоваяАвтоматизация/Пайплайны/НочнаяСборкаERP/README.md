@@ -13,14 +13,40 @@
 
 ## Подключение
 
-1. Добавьте [mechelCi.groovy](../1c-utils/vars/mechelCi.groovy) в каталог vars существующей Jenkins Shared Library 1c-utils. Все четыре джобы используют этот общий модуль.
+1. Добавьте [mechelCi.groovy](../1c-utils/vars/mechelCi.groovy) в каталог vars существующей Jenkins Shared Library 1c-utils.
 2. На Windows-агентах для 01, 02 и 04 установите [mechel 2.0.6](../../Библиотека/mechel/README.md), v8find и 1С 8.3.27.2342 x64. На 01 также нужен ibcmd.exe этой же версии. Для монопольного обновления нужен ЗакрытьПредприятие.epf из Vanessa Runner.
-3. В корне `C:\OneScript_2\api` разместите [ПодготовитьФайлыОбновления.os](../../Скрипты/НочнаяСборкаERP/ПодготовитьФайлыОбновления.os), [скрипты подготовки ИБ](../../Скрипты/ПодготовкаИБ) и [erp-automation.json](../../Библиотека/mechel/settings/erp-automation.json). Для необязательных операций положите в `C:\OneScript_2\api\plugins` обновленный [НастроитьInfostartToolkit.epf](../../plugins/НастроитьInfostartToolkit.epf), а также `InfostartToolkitCORP.cfe`, `YAxUnit.cfe`, `fm_develop.epf` и `fm_draft.epf` на агентах соответствующих джоб.
+3. Положите [erp-automation.json](../../Библиотека/mechel/settings/erp-automation.json) в `\\ukm-sapp108\ERP_Project`. В каталоге скриптов на агентах, по умолчанию `C:\OneScript_2\api`, обновите [скрипты ночной сборки](../../Скрипты/НочнаяСборкаERP) и [скрипты подготовки ИБ](../../Скрипты/ПодготовкаИБ). Для необязательных операций положите в каталог плагинов обновленный [НастроитьInfostartToolkit.epf](../../plugins/НастроитьInfostartToolkit.epf), а также `InfostartToolkitCORP.cfe`, `YAxUnit.cfe`, `fm_develop.epf` и `fm_draft.epf` на агентах соответствующих джоб.
 4. Проверьте Jenkins Credentials. JenkinsReader читает ERP, erp-dataexchange-password содержит пароль DataExchange, erp-restore-api-token дает права на GetInfobaseBlock, SetInfobaseBlock и KillAllSessionsAndConnections. Для RESTORE_COPY токен должен также разрешать создание и опрос заявки на восстановление ERP_UNION_NIGHTLY из ERP_YKUZ. Если пароли в базах различаются, выберите подходящий Secret Text в ENTERPRISE_PASSWORD для соответствующей джобы. [Контракт API](../../Библиотека/mechel/docs/КОНТРАКТ_API.md)
-5. Агенту 01 нужна запись в `\\ukm-sapp108\artifacts\origin\develop` для публикации. Агентам 02 и 04 нужны чтение комплекта и запись в его подпапку `state` для отметок о начале и результате. Для Lotus все агенты читают `\\ukm-sapp108\artifacts\origin\mailing-list.json`, адресаты берутся из массива `dev`.
+5. Всем агентам нужно чтение `\\ukm-sapp108\ERP_Project`, где лежат настройки и `mailing-list.json`. Адресаты для ночной линии берутся из массива `dev`. Запись в сетевые настройки нужна тем, кто меняет состав баз и пути запуска. Агенту 01 нужна запись в `artifactsRoot\develop` для публикации. Агентам 02 и 04 нужны чтение комплекта и запись в его подпапку `state`.
 6. Для первого прогона связи запустите 01 с выключенными `CREATE_CF`, `CREATE_EXT`, `START_UPDATE` и всеми флажками обслуживания. Если 02 или 03 еще не запускали с обновленным Jenkinsfile, запустите их вручную с номером этой сборки 01 в `SOURCE_BUILD`. Так Jenkins зарегистрирует триггеры и проверит передачу манифеста без открывания базы. Перед первым полным прогоном включите `FORCE_BUILD` в 01. Ночное расписание новой 01 согласуйте со временем старой линии, чтобы каждая база обновлялась одной линией за раз.
 
 Перед получением develop джоба включает `core.longpaths` в локальном Git-репозитории `erp-source`. Если `Filename too long` появляется до первого этапа, проверьте загрузку самого Jenkinsfile. Для такого checkout настройку включает учетная запись агента командой `git config --global core.longpaths true` либо администратор задает более короткий путь к workspace.
+
+## Общие настройки ERP
+
+Джобы 01–04, 99, Universal builder и ПроверитьАПИ берут один файл `\\ukm-sapp108\ERP_Project\erp-automation.json`. Каждый запуск работает со своей копией. Новые изменения вступают в силу при следующем запуске. Если файл надо перенести, задайте его полный путь в переменной `MECHEL_SETTINGS_FILE` на агенте или в Jenkins.
+
+После установки общей библиотеки и скриптов начните с `ПроверитьАПИ` на нужном агенте. В журнале она покажет путь к настройкам и установленной библиотеке. Для проверки доступа к артефактам запустите `99_erp_cleanup` со снятым `APPLY_CHANGES` и откройте `cleanup.log`.
+
+| Поле | Что меняет |
+|---|---|
+| `runtime.oneScriptRoot` | Корень OneScript. От него по умолчанию берутся `bin\oscript.exe`, `api` и `lib`. |
+| `runtime.executable`, `runtime.scriptsDirectory` | Необязательные абсолютные пути, если интерпретатор и скрипты лежат отдельно. |
+| `runtime.libraryDirectory`, `runtime.additionalLibraryDirectory` | Необязательные пути к системным и дополнительным пакетам OneScript. Во втором случае укажите каталог, внутри которого лежит папка `mechel`. |
+| `runtime.pluginsDirectory`, `runtime.updateEpf` | Необязательные пути к плагинам и обработке монопольного обновления. По умолчанию используются `plugins` внутри каталога скриптов и обработка Vanessa Runner внутри системных пакетов. |
+| `runtime.platformRoot`, `platformVersion` | Корень установки клиента 1С для Universal builder и точная версия платформы для всей автоматизации. Ночная линия находит установленную версию через `v8find`. |
+| `artifactsRoot` | Общая сетевая папка комплектов и архивов сборок. |
+| `mailingList` | Необязательный полный путь к файлу рассылки. По умолчанию берется `mailing-list.json` рядом с настройками. |
+| `repository` | `url` репозитория ERP и `credentialId` для доступа. |
+| `nightly` | `target` для джобы 01, `restoreSource` для восстановления и `mtTarget` для 02. |
+| `drafts` | Список драфт-баз. Для каждой нужны уникальный `id` и полный `address`. Если SQL-сервер отличается от общего, укажите у драфта `sqlServer`. |
+| `draftBackup` | Общий SQL-сервер, путь к `sqlcmd.exe` на агенте и каталог для `.bak` на SQL-сервере. |
+
+Чтобы добавить драфт, добавьте объект в `drafts`, например `{"id":"test-05","address":"TEST:1541|ERP_RELEASE_DRAFT_05"}`. Существующие `id` сохраняйте при правке путей. Для ручного запуска 04 введите имя базы `ERP_RELEASE_DRAFT_05` в `BASE_NAME`.
+
+Для первой сборки с новым драфтом запустите 01 с `UPDATE_DRAFT`. Если в develop нет изменений, включите `FORCE_BUILD` и выберите нужные `CREATE_CF` и `CREATE_EXT`. Комплект должен содержать файлы, которые будут установлены в драфте.
+
+01 фиксирует адрес МТ и состав драфтов в манифесте каждого нового комплекта. 03 берет список для запуска из этого манифеста. Перед применением 02 и 04 сверяют адреса с текущими настройками. После переноса или добавления базы выберите новый комплект для ее обновления. При ручном повторе старый комплект по-прежнему связан с базами, указанными при его публикации. Для старых манифестов без адресов 03 использует список из `retention.txt`, если он есть, и сопоставляет его с текущими настройками.
 
 ## Обслуживание ночной базы
 
@@ -48,7 +74,7 @@
 
 ## Архивирование драфтов
 
-03 ставит в очередь обновление `ERP_YKUZ_RELEASE_DRAFT`, `ERP_YU_RELEASE_DRAFT`, `ERP_KGOK_RELEASE_DRAFT` и `ERP_MOD_KNIGA_EN_2`. Адрес четвертой базы — `UKM-SAPP24:2541|ERP_MOD_KNIGA_EN_2`.
+В исходном файле настроек есть четыре драфта — `ERP_YKUZ_RELEASE_DRAFT`, `ERP_YU_RELEASE_DRAFT`, `ERP_KGOK_RELEASE_DRAFT` и `ERP_MOD_KNIGA_EN_2`. Адрес четвертой базы — `UKM-SAPP24:2541|ERP_MOD_KNIGA_EN_2`.
 
 На агенте 04 положите [АрхивироватьДрафт.os](../../Скрипты/НочнаяСборкаERP/АрхивироватьДрафт.os) в `C:\OneScript_2\api`. Для архива нужны пакет OneScript `1commands` и `C:\tools\sqlcmd\sqlcmd.exe`. В [erp-automation.json](../../Библиотека/mechel/settings/erp-automation.json) настройки лежат в `draftBackup`. SQL-сервер — `ukm-sdbs132`, каталог записи на самом SQL-сервере — `D:\DO_NOT_DELETE`.
 
