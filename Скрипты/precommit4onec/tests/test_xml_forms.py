@@ -57,6 +57,41 @@ class XMLFormTests(unittest.TestCase):
                 self.run_rule()
                 self.assertEqual(file.read_bytes(), expected)
 
+    def test_common_command_button_and_tooltip_are_owned_by_command_reference(self):
+        own = ('<Button name="ОбщаяКомандаМечел_TechnicalUsers" id="319">'
+               '<CommandName>CommonCommand.Мечел_TechnicalUsers</CommandName>'
+               '<ExtendedTooltip name="ОбщаяКомандаМечел_TechnicalUsersTooltip" id="320"/></Button>')
+        vendor = '<UsualGroup name="VendorGroup" id="319"><ExtendedTooltip name="VendorTooltip" id="320"/></UsualGroup>'
+        for items in [own+vendor, vendor+own]:
+            file = self.put(form(items, newline='\r\n'))
+            before = file.read_bytes()
+            self.run_rule()
+            expected = before.replace('name="ОбщаяКомандаМечел_TechnicalUsers" id="319"'.encode(),
+                                      'name="ОбщаяКомандаМечел_TechnicalUsers" id="321"'.encode())
+            expected = expected.replace('name="ОбщаяКомандаМечел_TechnicalUsersTooltip" id="320"'.encode(),
+                                        'name="ОбщаяКомандаМечел_TechnicalUsersTooltip" id="322"'.encode())
+            self.assertEqual(file.read_bytes(), expected)
+            self.run_rule()
+            self.assertEqual(file.read_bytes(), expected)
+
+    def test_middle_prefix_in_button_name_or_command_does_not_grant_ownership(self):
+        for ref in ['CommonCommand.Vendor', 'CommonCommand.VendorМечел_Test', 'Other.Мечел_Test',
+                    'CommonCommand.Мечел_Test.Extra', 'CommonCommand', 'CommonCommand.']:
+            with self.subTest(ref=ref):
+                own = f'<Button name="ОбщаяКомандаМечел_Test" id="17"><CommandName>{ref}</CommandName></Button>'
+                file = self.put(form(field('Vendor',17)+own,
+                                     '<Commands><Command name="Мечел_Marker" id="1"/></Commands>'))
+                before = file.read_bytes()
+                self.run_rule(ok=False)
+                self.assertEqual(file.read_bytes(),before)
+
+    def test_foreign_namespace_command_does_not_grant_ownership(self):
+        own = '<Button name="ОбщаяКомандаМечел_Test" id="17"><CommandName xmlns="urn:other">CommonCommand.Мечел_Test</CommandName></Button>'
+        file = self.put(form(field('Vendor',17)+own))
+        before = file.read_bytes()
+        self.run_rule(ok=False)
+        self.assertEqual(file.read_bytes(),before)
+
     def test_independent_collections_and_attribute_columns(self):
         extra = ('<Attributes><Attribute name="Data" id="1"><Columns><Column name="One" id="1"/></Columns></Attribute>'
                  '<Attribute name="Data2" id="2"><Columns><Column name="One" id="1"/></Columns></Attribute></Attributes>'
