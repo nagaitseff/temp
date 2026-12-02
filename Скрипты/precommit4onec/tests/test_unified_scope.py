@@ -77,13 +77,25 @@ class UnifiedScopeTests(unittest.TestCase):
         self.run_rules(['ОтключениеПолнотекстовогоПоиска'])
         self.assertIn(b'<FullTextSearch>DontUse</FullTextSearch>', file.read_bytes())
 
-    def test_comments_substrings_and_namespaces_do_not_select_vendor_xml(self):
-        source = '<MetaDataObject xmlns:q="urn:Мечел_Test"><!-- Мечел_Our --><Name>NotМечел_Test</Name><FullTextSearch>Use</FullTextSearch></MetaDataObject>'
+    def test_comments_namespaces_and_missing_underscore_do_not_select_vendor_xml(self):
+        source = '<MetaDataObject xmlns:q="urn:Мечел_Test"><!-- Мечел_Our --><Name>NotМечелTest</Name><FullTextSearch>Use</FullTextSearch></MetaDataObject>'
         file = self.put(source, 'cf/Catalogs/Vendor.xml')
         before = file.read_bytes()
         self.f.settings['НастройкиСценариев']['ОтключениеПолнотекстовогоПоиска']['РазрешитьПолнуюОбработку'] = True
         self.run_rules(['ОтключениеПолнотекстовогоПоиска'])
         self.assertEqual(before, file.read_bytes(), 'Legacy full-processing flag must not bypass ownership')
+
+    def test_embedded_xml_prefix_selects_xml_but_never_vendor_bsl(self):
+        xml = self.put('<MetaDataObject><Name>ФормаМечел_Test</Name><FullTextSearch>Use</FullTextSearch></MetaDataObject>', 'cf/Catalogs/Vendor.xml')
+        vendor = self.put('процедура ФормаМечел_Test()Экспорт\nА=1;   \nконецпроцедуры', 'cf/CommonModules/ФормаМечел_Module/Ext/Module.bsl')
+        mixed = self.put('процедура ФормаМечел_Test()Экспорт\nА=1;   \nконецпроцедуры\nпроцедура Мечел_Own()Экспорт\nА=1;   \nконецпроцедуры', 'cf/CommonModules/Vendor/Ext/Module.bsl')
+        before = vendor.read_bytes()
+        vendor_part = mixed.read_bytes().split('процедура Мечел_Own'.encode())[0]
+        self.run_rules(['ОтключениеПолнотекстовогоПоиска','ДобавлениеПробеловПередКлючевымиСловами','УдалениеЛишнихКонцевыхПробелов'])
+        self.assertIn(b'DontUse',xml.read_bytes())
+        self.assertEqual(vendor.read_bytes(),before)
+        self.assertTrue(mixed.read_bytes().startswith(vendor_part))
+        self.assertIn('Мечел_Own() Экспорт'.encode(),mixed.read_bytes())
 
     def test_decoded_xml_values_and_cdata_select_own_content(self):
         for name in ['<Name>&#1052;ечел_Test</Name>', '<Name><![CDATA[Мечел_Test]]></Name>']:

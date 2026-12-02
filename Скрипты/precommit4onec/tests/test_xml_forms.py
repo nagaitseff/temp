@@ -74,11 +74,11 @@ class XMLFormTests(unittest.TestCase):
             self.run_rule()
             self.assertEqual(file.read_bytes(), expected)
 
-    def test_middle_prefix_in_button_name_or_command_does_not_grant_ownership(self):
-        for ref in ['CommonCommand.Vendor', 'CommonCommand.VendorМечел_Test', 'Other.Мечел_Test',
+    def test_invalid_common_command_reference_does_not_grant_ownership(self):
+        for ref in ['CommonCommand.Vendor', 'CommonCommand.VendorМечелTest', 'Other.Мечел_Test',
                     'CommonCommand.Мечел_Test.Extra', 'CommonCommand', 'CommonCommand.']:
             with self.subTest(ref=ref):
-                own = f'<Button name="ОбщаяКомандаМечел_Test" id="17"><CommandName>{ref}</CommandName></Button>'
+                own = f'<Button name="VendorButton" id="17"><CommandName>{ref}</CommandName></Button>'
                 file = self.put(form(field('Vendor',17)+own,
                                      '<Commands><Command name="Мечел_Marker" id="1"/></Commands>'))
                 before = file.read_bytes()
@@ -86,8 +86,31 @@ class XMLFormTests(unittest.TestCase):
                 self.assertEqual(file.read_bytes(),before)
 
     def test_foreign_namespace_command_does_not_grant_ownership(self):
-        own = '<Button name="ОбщаяКомандаМечел_Test" id="17"><CommandName xmlns="urn:other">CommonCommand.Мечел_Test</CommandName></Button>'
+        own = '<Button name="VendorButton" id="17"><CommandName xmlns="urn:other">CommonCommand.Мечел_Test</CommandName></Button>'
         file = self.put(form(field('Vendor',17)+own))
+        before = file.read_bytes()
+        self.run_rule(ok=False)
+        self.assertEqual(file.read_bytes(),before)
+
+    def test_embedded_underscored_xml_prefix_repairs_only_own_tooltip(self):
+        for prefix in ['Мечел_', 'юк_', 'мп_']:
+            with self.subTest(prefix=prefix):
+                name = 'Форма'+prefix+'ЗаполнитьДатуППСРасширеннаяПодсказка'
+                vendor = '<LabelDecoration name="КОформлению" id="375"/>'
+                button = f'<Button name="Форма{prefix}ЗаполнитьДатуППС" id="374"><ExtendedTooltip name="{name}" id="375"/></Button>'
+                source = form(vendor+button, newline='\r\n')
+                file = self.put(source)
+                before = file.read_bytes()
+                self.run_rule()
+                expected = before.replace(f'name="{name}" id="375"'.encode(), f'name="{name}" id="376"'.encode())
+                self.assertEqual(file.read_bytes(),expected)
+                self.run_rule()
+                self.assertEqual(file.read_bytes(),expected)
+
+    def test_xml_prefix_without_trailing_underscore_is_start_only(self):
+        self.fixture.settings['ОбластьОбработки']['ПрефиксыСобственныхОбъектов'] = ['Мечел']
+        source = form(field('Vendor',17)+field('ФормаМечелTest',17), '<Commands><Command name="Мечел_Marker" id="1"/></Commands>')
+        file = self.put(source)
         before = file.read_bytes()
         self.run_rule(ok=False)
         self.assertEqual(file.read_bytes(),before)
