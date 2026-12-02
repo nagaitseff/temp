@@ -276,6 +276,39 @@ class ScopeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(file.read_bytes(), original)
 
+    def test_comments_between_literal_lines_preserve_native_value_and_methods(self):
+        literal = ('"Начало\n\t// Комментарий с непарной кавычкой " и КонецФункции\n'
+                   '\t|// Это текст строки ""в кавычках""\n\t// Еще комментарий "\n\t|Продолжение"')
+        source = ('Функция Мечел_Текст() Экспорт\n\tА='+literal+';   \n\tВозврат А;\nКонецФункции\n'
+                  'Сообщить(Мечел_Текст());')
+        file = self.put('cf/CommonModules/Мечел_Test/Ext/Module.bsl',source,True)
+        def execute():
+            result = subprocess.run([OSCRIPT,'-encoding=utf-8',str(file)],capture_output=True,encoding='utf-8',timeout=30)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            return result.stdout
+        before = execute()
+        self.ok(self.run_rules(['ПробелыВВыражениях','УдалениеЛишнихКонцевыхПробелов','ПроверкаДлиныСтрок']))
+        self.assertEqual(execute(),before)
+        self.assertIn(literal.encode(),file.read_bytes())
+        self.assertIn('А = "Начало'.encode(),file.read_bytes())
+
+    def test_unclosed_literal_reports_method_and_start_lines(self):
+        self.put('cf/CommonModules/Мечел_Test/Ext/Module.bsl','Функция Мечел_Тест()\nА = "Незавершенная\n|Строка')
+        result = self.run_rules()
+        self.assertNotEqual(result.returncode,0,result.stdout)
+        self.assertIn('Мечел_Тест; объявление в строке 1',result.stdout)
+        self.assertIn('литерал, начатый в строке 2',result.stdout)
+
+    def test_user_cost_module_with_comment_inside_multiline_query(self):
+        original = ROOT.parent.parent/'Ошибки/РасчетСебестоимостиПостатейныеЗатраты/Ext/Module.bsl'
+        if not original.exists():
+            self.skipTest('User cost module sample unavailable')
+        file = self.put('cf/CommonModules/РасчетСебестоимостиПостатейныеЗатраты/Ext/Module.bsl','')
+        file.write_bytes(original.read_bytes())
+        before = file.read_bytes()
+        self.ok(self.run_rules(['УдалениеЛишнихКонцевыхПробелов']))
+        self.assertEqual(file.read_bytes(),before)
+
     def test_english_declarations_and_annotations(self):
         protected = '&ChangeAndValidate("Vendor")\nProcedure Protected()\n    A = 1;   \nEndProcedure\n'
         file = self.put("cfe/Расш/CommonModules/Module/Ext/Module.bsl",

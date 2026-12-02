@@ -257,6 +257,24 @@ class XMLFormTests(unittest.TestCase):
         self.run_rule()
         self.assertEqual(file.read_bytes(), source.replace("id = '17'", "id = '18'").encode())
 
+    def test_duplicate_subtrees_explain_exact_and_id_only_copies(self):
+        for second,expected in [('<UsualGroup name="Мечел_Copy" id="17"><Title>A</Title></UsualGroup>','полностью одинаковые XML-блоки'),
+                                ('<UsualGroup name="Мечел_Copy" id="18"><Title>A</Title></UsualGroup>','совпадают после исключения атрибутов id'),
+                                ('<UsualGroup name="Мечел_Copy" id="18"><Title>B</Title></UsualGroup>','содержимое XML-блоков различается'),
+                                ('<UsualGroup name="Мечел_Copy" id="18"><Title><![CDATA[id="18"]]></Title></UsualGroup>','содержимое XML-блоков различается')]:
+            with self.subTest(expected=expected):
+                first='<UsualGroup name="Мечел_Copy" id="17"><Title>A</Title></UsualGroup>'
+                if '<![CDATA[' in second:
+                    first='<UsualGroup name="Мечел_Copy" id="17"><Title><![CDATA[id="17"]]></Title></UsualGroup>'
+                file=self.put(form(first+second));before=file.read_bytes()
+                result=self.run_rule(ok=False)
+                self.assertIn(expected,result.stdout)
+                self.assertIn('Перенумерация ID не устранит повтор имени',result.stdout)
+                self.assertIn('вручную оставьте один согласованный блок',result.stdout)
+                html=(self.fixture.repo/'precommit4onec-report.html').read_text(encoding='utf-8')
+                self.assertIn(expected,html)
+                self.assertEqual(before,file.read_bytes())
+
     def test_duplicate_names_fail_without_writing(self):
         file = self.put(form(field('Мечел_Same', 17) + field('Мечел_Same', 18)))
         before = file.read_bytes()
