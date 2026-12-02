@@ -6,7 +6,6 @@ pipeline {
         skipDefaultCheckout()
         disableConcurrentBuilds()
         disableRestartFromStage()
-        copyArtifactPermission('03_erp_trigger_release_drafts')
     }
     triggers {
         upstream(upstreamProjects: '01_erp_develop_build', threshold: hudson.model.Result.SUCCESS)
@@ -81,9 +80,6 @@ pipeline {
                     } }
                 }
             }
-        }
-        stage('Передача манифеста диспетчеру драфтов') {
-            steps { script { mechelCi.archiveNightlyManifest() } }
         }
     }
     post {

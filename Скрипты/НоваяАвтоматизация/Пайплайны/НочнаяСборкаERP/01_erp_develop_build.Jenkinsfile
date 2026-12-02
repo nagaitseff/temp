@@ -26,7 +26,7 @@ pipeline {
         skipDefaultCheckout()
         disableConcurrentBuilds()
         disableRestartFromStage()
-        copyArtifactPermission('02_erp_mt_develop_update')
+        copyArtifactPermission('02_erp_mt_develop_update,03_erp_trigger_release_drafts')
     }
     parameters {
         string(name: 'LABEL', defaultValue: 'erp_nightly', description: 'Метка Windows-агента Jenkins.')

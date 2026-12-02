@@ -87,33 +87,32 @@ def verify_cleanup(run, script, context, partial, completed, share):
     def put_status(bundle, participant, status):
         run(script, "bundle-status", bundle | {"MECHEL_BUNDLE_CONSUMER": participant, "MECHEL_BUNDLE_STATUS": status})
 
-    def fixture(identifier, policy, statuses, days, mt_completed=False):
+    def fixture(identifier, policy, statuses, days):
         bundle = nightly / (identifier * 32)
         make_file(bundle / "ready.txt", days)
         make_file(bundle / "retention.txt", days, policy.encode("utf-8"))
         make_file(bundle / "Mechel.cfe", days)
         for participant, status in statuses.items():
             make_file(bundle / "state" / (participant + ".txt"), days, status.encode("utf-8"))
-        if mt_completed:
-            make_file(bundle / "state" / "mt-completed.txt", days)
         return bundle
 
     put_status(completed, "mt", "active")
     done = nightly / completed["MECHEL_ARTIFACT_ID"]
     assert (done / "state" / "mt.txt").read_text(encoding="utf-8") == "active"
     put_status(completed, "mt", "success")
-    assert (done / "state" / "mt-completed.txt").is_file()
+    assert (done / "state" / "mt.txt").read_text(encoding="utf-8") == "success"
     age(done / "ready.txt", 4)
     age(done / "state" / "mt.txt", 4)
     age(partial / "1Cv8.cf", 3)
     age(partial, 3)
     old_staging = make_file(develop / (".nightly-" + "b" * 32 + "-1Cv8.cf.tmp"), 3)
-    pending = fixture("d", "mt,ykuz,yu,kgok", {"mt": "success", "ykuz": "success", "yu": "success"}, 20, True)
+    pending = fixture("d", "mt,ykuz,yu,kgok", {"mt": "success", "ykuz": "success", "yu": "success"}, 20)
     active = fixture("e", "mt", {"mt": "active"}, 20)
     failed_recently = fixture("f", "mt", {"mt": "failed"}, 10)
-    failed = fixture("1", "mt,ykuz,yu,kgok", {"mt": "failed"}, 15)
-    drafts_complete = fixture("2", "mt,ykuz,yu,kgok", {name: "success" for name in ("mt", "ykuz", "yu", "kgok")}, 4, True)
-    restarted_late = fixture("3", "mt,ykuz,yu,kgok", {"mt": "failed", "ykuz": "success"}, 18, True)
+    failed = fixture("1", "mt,ykuz,yu,kgok", {"mt": "failed", "ykuz": "success", "yu": "success", "kgok": "success"}, 15)
+    drafts_complete = fixture("2", "mt,ykuz,yu,kgok", {name: "success" for name in ("mt", "ykuz", "yu", "kgok")}, 4)
+    mt_failed_drafts_queued = fixture("3", "mt,ykuz,yu,kgok", {"mt": "failed"}, 18)
+    mt_failed_without_drafts = fixture("4", "mt", {"mt": "failed"}, 15)
     protected = make_file(develop / "legacy.cf", 100)
     mixed_old = make_file(share / "feature" / "ERP-124" / "mechel & ! %.cfe", 8)
     mixed_fresh = make_file(share / "feature" / "ERP-124" / "new.cfe", 2)
@@ -124,8 +123,8 @@ def verify_cleanup(run, script, context, partial, completed, share):
     subprocess.run([os.environ["ComSpec"], "/d", "/c", "mklink", "/J", str(junction), str(unrelated.parent)],
                    check=True, capture_output=True, timeout=15)
 
-    to_delete = (done, partial, old_staging, failed, drafts_complete, mixed_old, obsolete.parent.parent)
-    to_keep = (pending, active, failed_recently, restarted_late, protected, mixed_fresh, root_file, unrelated)
+    to_delete = (done, partial, old_staging, failed, drafts_complete, mt_failed_without_drafts, mixed_old, obsolete.parent.parent)
+    to_keep = (pending, active, failed_recently, mt_failed_drafts_queued, protected, mixed_fresh, root_file, unrelated)
     report = run(script, "cleanup-report", context)
     assert all(path.exists() for path in to_delete + to_keep), report
     assert "старше 7 суток" in report and "14 суток" in report and "3 суток" in report, report

@@ -13,7 +13,7 @@ pipeline {
     }
     parameters {
         string(name: 'LABEL', defaultValue: 'erp_nightly', description: 'Windows-агент Jenkins с OneScript и доступом к каталогу сетевых артефактов.')
-        booleanParam(name: 'APPLY_CHANGES', defaultValue: false, description: 'Удалять артефакты по правилам хранения. При снятом флажке выводится только отчет.')
+        booleanParam(name: 'APPLY_CHANGES', defaultValue: true, description: 'Удалять артефакты по правилам хранения. Снимите флажок для запуска в режиме отчета.')
     }
     stages {
         stage('Проверка сроков хранения артефактов ERP') {
