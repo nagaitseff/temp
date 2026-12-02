@@ -1,3 +1,0 @@
-C:\REP\erp\src\cfe\Mechel\CommonModules\Мечел_Запросы\Ext\Module.bsl
-C:\REP\erp\src\cfe\Mechel\CommonModules\ПодборТоваровСервер\Ext\Module.bsl
-C:\REP\erp\src\cf\Catalogs\ДоговорыКонтрагентов\Forms\ФормаЭлемента\Ext\Form.xml
