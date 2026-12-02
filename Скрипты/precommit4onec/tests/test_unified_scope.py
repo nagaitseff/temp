@@ -40,6 +40,37 @@ class UnifiedScopeTests(unittest.TestCase):
         self.run_rules(rules)
         self.assertEqual(before, {p: p.read_bytes() for p in before})
 
+    def test_template_xml_is_skipped_by_every_builtin_in_all_scopes(self):
+        source = ('<MetaDataObject><Name>Мечел_Test</Name>\r\n'
+                  '<FullTextSearch>Use</FullTextSearch><Customizable>true</Customizable>\r\n'
+                  '</MetaDataObject>   \r\n')
+        files = [self.put(source, path) for path in [
+            'cf/Documents/Мечел_Own/Templates/Print/Ext/Template.xml',
+            'cf/Documents/Vendor/Templates/Print/Ext/Template.xml',
+            'cfe/Ext/Documents/Мечел_Own/Templates/Print/Ext/TEMPLATE.XML',
+            'cfe/Ext/Documents/Vendor/Templates/Print/Ext/template.xml',
+        ]]
+        files.append(self.put('<Мечел_Broken', 'cf/CommonForms/Мечел_Form/Ext/Template.xml'))
+        before = {p:p.read_bytes() for p in files}
+        rules = [p.stem for p in (scope.ROOT/'src/СценарииОбработки').glob('*.os') if p.stem != 'ШаблонСценария']
+        self.run_rules(rules)
+        self.assertEqual(before, {p:p.read_bytes() for p in files})
+
+    def test_staged_template_xml_is_unchanged_while_other_xml_is_processed(self):
+        source = '<MetaDataObject><Name>Мечел_Test</Name><FullTextSearch>Use</FullTextSearch></MetaDataObject>'
+        template = self.put(source, 'cf/Documents/Мечел_Test/Template.xml')
+        metadata = self.put(source, 'cf/Documents/Мечел_Test.xml')
+        prefixed_name = self.put(source, 'cf/Documents/Мечел_Template.xml')
+        original = template.read_bytes()
+        self.git('init', '-q')
+        self.git('add', 'src')
+        self.run_rules(['ОтключениеПолнотекстовогоПоиска'], command='precommit')
+        self.assertEqual(template.read_bytes(),original)
+        staged = subprocess.check_output(['git','-c','core.fsmonitor=false','-C',str(self.f.repo),'show',':src/cf/Documents/Мечел_Test/Template.xml'])
+        self.assertEqual(staged,original)
+        self.assertIn(b'DontUse',metadata.read_bytes())
+        self.assertIn(b'DontUse',prefixed_name.read_bytes())
+
     def test_vendor_xml_can_opt_in_by_content_without_disabling_scope(self):
         source = '<MetaDataObject><Name>Vendor</Name><Attribute name="юк_New"/><FullTextSearch>Use</FullTextSearch></MetaDataObject>'
         file = self.put(source, 'cf/Catalogs/Vendor.xml')

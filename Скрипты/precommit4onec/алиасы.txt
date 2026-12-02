@@ -1,2 +1,0 @@
-[alias]
-    ofolder = !C:/OneScript_2/bin/precommit4onec.bat exec-rules ./ -source-dir

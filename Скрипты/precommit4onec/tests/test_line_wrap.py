@@ -34,6 +34,36 @@ class LineWrapTests(unittest.TestCase):
         for line in file.read_text(encoding='utf-8-sig').splitlines():
             self.assertLessEqual(len(line.replace('\t', ' '*tab)), maximum, line)
 
+    def test_expression_spacing_skips_all_non_bsl_files_before_parsing(self):
+        source = '<Form name="Мечел_Form"><Value>А+Б,В</Value></Form>   \r\n'
+        files = [self.put(source, path) for path in [
+            'cf/CommonForms/Мечел_Form/Ext/Form.xml',
+            'cf/Catalogs/Vendor.XML',
+            'cfe/Ext/CommonForms/Мечел_Form/Form.form',
+            'cf/Catalogs/Мечел_Test.mdo',
+            'cf/CommonModules/Мечел_Test/Module.os',
+        ]]
+        files.append(self.put('<Мечел_Broken', 'cf/Catalogs/Мечел_Broken.xml'))
+        before = {p:p.read_bytes() for p in files}
+        self.run_rules([SPACING])
+        self.assertEqual(before, {p:p.read_bytes() for p in files})
+
+    def test_expression_spacing_precommit_changes_bsl_and_preserves_xml_in_index(self):
+        source = '<Form name="Мечел_Form"><Value>А+Б,В</Value></Form>\r\n'
+        xml = self.put(source, 'cf/CommonForms/Мечел_Form/Ext/Form.xml')
+        bsl = self.put('Процедура Test()\nА=Б+В;\nКонецПроцедуры')
+        def git(*args):
+            return subprocess.check_output(['git','-c','core.fsmonitor=false','-C',str(self.f.repo),*args])
+        git('init','-q')
+        git('add','src')
+        original = xml.read_bytes()
+        result = self.f.run_rules([SPACING],command='precommit')
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual(xml.read_bytes(),original)
+        self.assertEqual(git('show',':src/cf/CommonForms/Мечел_Form/Ext/Form.xml'),original)
+        self.assertIn('А = Б + В;'.encode(),bsl.read_bytes())
+        self.assertIn('А = Б + В;'.encode(),git('show',':'+bsl.relative_to(self.f.repo).as_posix()))
+
     def test_multiline_query_is_not_checked_or_modified(self):
         source = ('Процедура Test()\nЗапрос.Текст =\n"ВЫБРАТЬ\n|'+ 'Таблица.Поле, '*20 + '\n|ИЗ Справочник.Номенклатура КАК Таблица";\nКонецПроцедуры')
         file = self.put(source)
