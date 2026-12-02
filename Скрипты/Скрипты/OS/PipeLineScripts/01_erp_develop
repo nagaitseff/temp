@@ -292,7 +292,7 @@ pipeline {
                 )
                 script {
                     try {
-                        def triggers = 'ERP_YKUZ_RELEASE_DRAFT,ERP_YU_RELEASE_DRAFT,ERP_KGOK_RELEASE_DRAFT'
+                        def triggers = 'ERP_YKUZ_RELEASE_DRAFT,ERP_YU_RELEASE_DRAFT,ERP_KGOK_RELEASE_DRAFT, ERP_MOD_KNIGA_EN_2'
                         writeFile(file: 'temp_status_ext.txt', text: processedExt, encoding: 'UTF-8')
                         writeFile(file: 'temp_status_cf.txt', text: processedCf, encoding: 'UTF-8')
                         writeFile(file: 'draft_triggers.txt', text: triggers, encoding: 'UTF-8')

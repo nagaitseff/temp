@@ -29,6 +29,7 @@ pipeline {
     parameters {
         string(name: 'LABEL', defaultValue: 'erp_nightly', description: 'Введите имя ноды для сборки проекта.')
         string(name: 'CHECK_TIME', defaultValue: '"24 hours ago"', description: 'По-умолчанию "24 часа"')
+        booleanParam(name: 'BACKUP', defaultValue: true, description: 'Архивирование базы')
         booleanParam(name: 'NEED_BLOCK', defaultValue: true, description: 'Блокирование ИБ')
         booleanParam(name: 'CREATE_CF', defaultValue: true, description: 'Собрать конфигурацию')
         booleanParam(name: 'CREATE_EXT', defaultValue: true, description: 'Собрать расширение')
@@ -45,6 +46,7 @@ pipeline {
         OSCRIPT_PATH = 'C:\\OneScript_2\\bin\\oscript.exe'
         BASH_PATH = 'C:\\Git\\bin\\bash.exe'
         JSON_PATH = '\\\\ukm-sapp108\\artifacts\\origin\\develop_5405\\'
+
         SCRIPT_COPY_CONSTANTS = '.\\tools\\OS\\CopyConstants.os'
         SCRIPT_CHECK = '.\\tools\\OS\\CheckChangesInGit.os'
         SCRIPT_CREATE_EXT = '.\\tools\\OS\\BuildExtension.os'
@@ -54,6 +56,8 @@ pipeline {
         SCRIPT_LOAD_EXT = '.\\tools\\OS\\LoadExtension.os'
         SCRIPT_START_AND_UPDATE = '.\\tools\\OS\\StartAndUpdate.os'
         SCRIPT_CLEAN = '.\\tools\\OS\\CleanTemp.os'
+        SCRIPT_BACKUP = '.\\tools\\OS\\BackupBase.os'
+
         SERVER_NAME = 'UKM-SAPP124'
         CLUSTER_NAME = '124_clust_admin'
         BASE_NAME = 'ERP_DEV_GORELOVDV'
@@ -122,7 +126,14 @@ pipeline {
                 }
             }
         }
-
+        stage('Резервное копирование базы') {
+            when { expression { params.BACKUP == true } }
+            steps {
+				timestamps {
+					bat "chcp 65001\n ${env.OSCRIPT_PATH} ${env.SCRIPT_BACKUP} ${env.BASE_NAME}"
+				}
+            }
+        }
         stage('Needs create EXT') {
             steps {
                 script {
@@ -299,20 +310,54 @@ pipeline {
             }
         }
     }
+    
     post {
         always {
             script {
-                bat "chcp 65001\n ${env.OSCRIPT_PATH} ${env.SCRIPT_CLEAN} ${env.DIR_NAME} ${params.ENABLE_LOG}"
                 echo "[${env.BASE_NAME}] Статус: ${currentBuild.currentResult}"
+            }
+        }
+        unstable {
+            script {
+                def recipients = getMailRecipients('dev10p')
                 emailext(
-                    subject: 'Pipeline "База 10П',
-                    body: '<p>Pipeline "База 10П, успешно собрана!</p><p>База: ${env.BASE_NAME}/</p>',
+                    subject: "Нестабильно! Сборка базы ${env.BASE_NAME}",
+                    body: "<p>Сборка базы <b>${env.BASE_NAME}</b> нестабильна, некритично, смотрите лог.</p>",
                     mimeType: 'text/html',
-                    from: 'Jenkins',
+                    from: 'jenkins@mechel.com',
                     to: recipients,
                     attachLog: true
                 )
             }
+        }
+        failure {
+            script {
+                def recipients = getMailRecipients('dev10p')
+                emailext(
+                    subject: "Ошибка! Сборка базы ${env.BASE_NAME}",
+                    body: "<p>Сборка базы <b>${env.BASE_NAME}</b> не произошла из-за ошибок, смотрите логи сборки.</p>",
+                    mimeType: 'text/html',
+                    from: 'jenkins@mechel.com',
+                    to: recipients,
+                    attachLog: true
+                )
+            }
+        }
+        success {
+            script {
+                def recipients = getMailRecipients('dev10p')
+                emailext(
+                    subject: "Успешно! Сборка базы ${env.BASE_NAME}",
+                    body: "<p>База <b>${env.BASE_NAME}</b> успешно собрана. Ошибок при сборке нет.</p>",
+                    mimeType: 'text/html',
+                    from: 'jenkins@mechel.com',
+                    to: recipients,
+                    attachLog: false
+                )
+            }
+        }
+        cleanup {
+            bat "chcp 65001\n ${env.OSCRIPT_PATH} ${env.SCRIPT_CLEAN} ${env.DIR_NAME} ${params.ENABLE_LOG}"
         }
     }
 }

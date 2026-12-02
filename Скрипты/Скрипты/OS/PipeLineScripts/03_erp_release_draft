@@ -1,3 +1,35 @@
+@groovy.transform.Field
+def BASE_CONFIG = [
+    'ERP_YKUZ_RELEASE_DRAFT' : [
+        server  : 'UKM-SAPP123',
+        port    : '2541',
+        cluster : '123_clust_admin',
+        archive : '\\\\int.mechel.corp\\UKM\\asr_backup\\1C\\ERP_YKUZ.bak',
+        mailGroup: 'draft'
+    ],
+    'ERP_KGOK_RELEASE_DRAFT' : [
+        server  : 'UKM-SAPP123',
+        port    : '8541',
+        cluster : '123_clust_admin',
+        archive : '\\\\int.mechel.corp\\UKM\\asr_backup\\1C\\ERP_KGOK.bak',
+        mailGroup: 'draft'
+    ],
+    'ERP_YU_RELEASE_DRAFT'   : [
+        server  : 'UKM-SAPP123',
+        port    : '7541',
+        cluster : '123_clust_admin',
+        archive : '\\\\int.mechel.corp\\UKM\\asr_backup\\1C\\ERP_YU.bak',
+        mailGroup: 'draft'
+    ],
+    'ERP_MOD_KNIGA_EN_2'  : [
+        server  : 'UKM-SAPP24',
+        port    : '2541',
+        cluster : '24_clust_admin',
+        archive : '',
+        mailGroup: 'kniga'
+    ]
+]
+
 def SHOULD_UPDATE = false
 
 def getMailRecipients(String groupName) {
@@ -10,21 +42,19 @@ def getMailRecipients(String groupName) {
     return mailCfg[groupName].join(',')
 }
 
-def sendEmailNotification(String buildResult) {
-    def subject = "Pipeline: ${buildResult}"
-    def body = """<p>Pipeline: ${buildResult}.</p>
-                  <p>Подробности можно найти в Jenkins.</p>
-                  <p>Адрес: ${BUILD_URL}/</p>"""
+def sendEmailNotification(String title, String bodyHtml, boolean attachLog) {
+    def cfg = BASE_CONFIG[params.BASE_NAME]
+    def groupName = cfg?.mailGroup ?: 'draft'
 
-    def recipients = getMailRecipients('draft')
+    def recipients = getMailRecipients(groupName)
 
     emailext(
-        subject: subject,
-        body: body,
+        subject: "${title} ${params.BASE_NAME}",
+        body: bodyHtml,
         mimeType: 'text/html',
-        from: 'Jenkins',
+        from: 'jenkins@mechel.com',
         to: recipients,
-        attachLog: true
+        attachLog: attachLog
     )
 }
 
@@ -58,13 +88,18 @@ pipeline {
         )
         choice(
             name: 'BASE_NAME',
-            choices: ['none', 'ERP_YKUZ_RELEASE_DRAFT', 'ERP_KGOK_RELEASE_DRAFT', 'ERP_YU_RELEASE_DRAFT'],
+            choices: ['none', 'ERP_YKUZ_RELEASE_DRAFT', 'ERP_KGOK_RELEASE_DRAFT', 'ERP_YU_RELEASE_DRAFT', 'ERP_MOD_KNIGA_EN_2'],
             description: 'Выберите базу данных для обработки'
         )
         booleanParam(
             name: 'NEED_BLOCK',
             defaultValue: true,
             description: 'Требуется: Блокировка. Разблокировка будет выполнена автоматически.'
+        )
+        booleanParam(
+            name: 'NEED_BACKUP',
+            defaultValue: true,
+            description: 'Требуется: Сохранение архива перед сборкой.'
         )
         string(
             name: 'EXT_NAME',
@@ -111,6 +146,7 @@ pipeline {
         OSCRIPT_PATH = 'C:\\OneScript_2\\bin\\oscript.exe'
 
         SCRIPT_LOCK = '.\\tools\\OS\\LockUnlockBase.os'
+        SCRIPT_BACKUP = '.\\tools\\OS\\BackupBase.os'
         SCRIPT_LOAD_CF = '.\\tools\\OS\\LoadCf.os'
         SCRIPT_LOAD_EXT = '.\\tools\\OS\\LoadExtension.os'
         SCRIPT_START_AND_UPDATE = '.\\tools\\OS\\StartAndUpdate.os'
@@ -119,11 +155,6 @@ pipeline {
         SCRIPT_GET_COMMITS = '.\\lib\\get_commits_release_draft.sh'
         SCRIPT_CLEAN = '.\\tools\\OS\\CleanTemp.os'
 
-        SERVER_NAME = 'UKM-SAPP123'
-        PORT_YKUZ = '2541'
-        PORT_YU = '7541'
-        PORT_KGOK = '8541'
-        CLUSTER_NAME = '123_clust_admin'
         COMMAND_LOCK = 'lock'
         COMMAND_UNLOCK = 'unlock'
         RELEASE_NUMBER = 'develop'
@@ -194,7 +225,7 @@ pipeline {
                 }
             }
         }
-        
+
         stage('Prepare') {
             steps {
                 script {
@@ -213,7 +244,11 @@ pipeline {
                     } catch (Exception e) {
                         def errorMessage = "Ошибка подготовки файлов, база ${params.BASE_NAME}: ${e.getMessage()}"
                         echo "[${params.BASE_NAME}] ${errorMessage}"
-                        sendEmailNotification(errorMessage)
+                        sendEmailNotification(
+                            "Ошибка: ${errorMessage}",
+                            "<p>${errorMessage}</p><p>Подробности в логе Jenkins: ${BUILD_URL}/</p>",
+                            true
+                        )
                         error(errorMessage)
                     }
                 }
@@ -223,20 +258,18 @@ pipeline {
         stage('Setup Environment Variables') {
             steps {
                 script {
-                    if (params.BASE_NAME == 'ERP_YKUZ_RELEASE_DRAFT') {
-                        env.ARCHIVE_PATH = '\\\\int.mechel.corp\\UKM\\asr_backup\\1C\\ERP_YKUZ.bak'
-                        env.PORT = '2541'
-                    } else if (params.BASE_NAME == 'ERP_YU_RELEASE_DRAFT') {
-                        env.ARCHIVE_PATH = '\\\\int.mechel.corp\\UKM\\asr_backup\\1C\\ERP_YU.bak'
-                        env.PORT = '7541'
-                    } else if (params.BASE_NAME == 'ERP_KGOK_RELEASE_DRAFT') {
-                        env.ARCHIVE_PATH = '\\\\int.mechel.corp\\UKM\\asr_backup\\1C\\ERP_KGOK.bak'
-                        env.PORT = '8541'
-                    } else {
-                        error("[${params.BASE_NAME}] Не удалось определить PORT и ARCHIVE_PATH для базы ${params.BASE_NAME}")
+                    def cfg = BASE_CONFIG[params.BASE_NAME]
+                    if (!cfg) {
+                        error("[${params.BASE_NAME}] Нет настроек для базы '${params.BASE_NAME}' в BASE_CONFIG")
                     }
 
-                    echo "[${params.BASE_NAME}] PORT=${env.PORT}, RELEASE_NUMBER=${env.RELEASE_NUMBER}, DIR_NAME=${env.DIR_NAME}"
+                    env.ARCHIVE_PATH = cfg.archive
+                    env.PORT         = cfg.port
+                    env.SERVER_NAME  = cfg.server
+                    env.CLUSTER_NAME = cfg.cluster
+
+                    echo "[${params.BASE_NAME}] SERVER_NAME=${env.SERVER_NAME}, PORT=${env.PORT}, CLUSTER_NAME=${env.CLUSTER_NAME}, ARCHIVE_PATH=${env.ARCHIVE_PATH}"
+                    echo "[${params.BASE_NAME}] RELEASE_NUMBER=${env.RELEASE_NUMBER}, DIR_NAME=${env.DIR_NAME}"
                 }
             }
         }
@@ -260,11 +293,38 @@ pipeline {
                         } catch (Exception e) {
                             def errorMessage = "Ошибка блокировки базы ${params.BASE_NAME}: ${e.getMessage()}"
                             echo "[${params.BASE_NAME}] ${errorMessage}"
-                            sendEmailNotification(errorMessage)
+                            sendEmailNotification(
+                                "Ошибка: ${errorMessage}",
+                                "<p>${errorMessage}</p><p>Подробности в логе Jenkins: ${BUILD_URL}/</p>",
+                                true
+                            )
                             error(errorMessage)
                         }
                     } else {
                         echo "[${params.BASE_NAME}] Блокировка не требуется"
+                    }
+                }
+            }
+        }
+
+        stage('BackUp') {
+            when {
+                expression { params.NEED_BACKUP == true }
+            }
+            steps {
+                script {
+                    try {
+				        bat "chcp 65001\n ${env.OSCRIPT_PATH} ${env.SCRIPT_BACKUP} ${env.BASE_NAME}"
+                        echo "[${params.BASE_NAME}] Архивирование базы"
+                    } catch (Exception e) {
+                        def errorMessage = "Ошибка сохранения архива для базы: ${params.BASE_NAME}"
+                        echo "[${params.BASE_NAME}] ${errorMessage}"
+                        sendEmailNotification(
+                            "Ошибка: ${errorMessage}",
+                            "<p>${errorMessage}</p><p>Подробности в логе Jenkins: ${BUILD_URL}/</p>",
+                            true
+                        )
+                        error(errorMessage)
                     }
                 }
             }
@@ -282,7 +342,11 @@ pipeline {
                     } catch (Exception e) {
                         def errorMessage = "Ошибка загрузки и (или) применения конфигурации ${params.BASE_NAME}"
                         echo "[${params.BASE_NAME}] ${errorMessage}"
-                        sendEmailNotification(errorMessage)
+                        sendEmailNotification(
+                            "Ошибка: ${errorMessage}",
+                            "<p>${errorMessage}</p><p>Подробности в логе Jenkins: ${BUILD_URL}/</p>",
+                            true
+                        )
                         error(errorMessage)
                     }
                 }
@@ -301,7 +365,11 @@ pipeline {
                     } catch (Exception e) {
                         def errorMessage = "Ошибка загрузки и (или) применения расширения ${params.BASE_NAME}"
                         echo "[${params.BASE_NAME}] ${errorMessage}"
-                        sendEmailNotification(errorMessage)
+                        sendEmailNotification(
+                            "Ошибка: ${errorMessage}",
+                            "<p>${errorMessage}</p><p>Подробности в логе Jenkins: ${BUILD_URL}/</p>",
+                            true
+                        )
                         error(errorMessage)
                     }
                 }
@@ -320,7 +388,11 @@ pipeline {
                     } catch (Exception e) {
                         def errorMessage = "Ошибка монопольного обновления ${params.BASE_NAME}: ${e.getMessage()}"
                         echo "[${params.BASE_NAME}] ${errorMessage}"
-                        sendEmailNotification(errorMessage)
+                        sendEmailNotification(
+                            "Ошибка: ${errorMessage}",
+                            "<p>${errorMessage}</p><p>Подробности в логе Jenkins: ${BUILD_URL}/</p>",
+                            true
+                        )
                         error(errorMessage)
                     }
                 }
@@ -338,7 +410,11 @@ pipeline {
                     } catch (Exception e) {
                         def errorMessage = "Ошибка получения списка коммитов для сообщения, база ${params.BASE_NAME}: ${e.getMessage()}"
                         echo "[${params.BASE_NAME}] ${errorMessage}"
-                        sendEmailNotification(errorMessage)
+                        sendEmailNotification(
+                            "Ошибка: ${errorMessage}",
+                            "<p>${errorMessage}</p><p>Подробности в логе Jenkins: ${BUILD_URL}/</p>",
+                            true
+                        )
                     }
 
                     try {
@@ -347,7 +423,11 @@ pipeline {
                     } catch (Exception e) {
                         def errorMessage = "Ошибка отправки сообщения, база ${params.BASE_NAME}: ${e.getMessage()}"
                         echo "[${params.BASE_NAME}] ${errorMessage}"
-                        sendEmailNotification(errorMessage)
+                        sendEmailNotification(
+                            "Ошибка: ${errorMessage}",
+                            "<p>${errorMessage}</p><p>Подробности в логе Jenkins: ${BUILD_URL}/</p>",
+                            true
+                        )
                         error(errorMessage)
                     }
                 }
@@ -367,40 +447,52 @@ pipeline {
                     } catch (Exception e) {
                         def errorMessage = "Ошибка разблокировки базы ${params.BASE_NAME}: ${e.getMessage()}"
                         echo "[${params.BASE_NAME}] ${errorMessage}"
-                        sendEmailNotification(errorMessage)
-                        error(errorMessage)
-                    }
-                }
-            }
-        }
-
-        stage('Clean temp files') {
-            steps {
-                script {
-                    try {
-                        bat "chcp 65001\n ${env.OSCRIPT_PATH} ${env.SCRIPT_CLEAN} ${env.DIR_NAME} ${params.ENABLE_LOG}"
-                        echo "[${params.BASE_NAME}] Временные файлы очищены"
-                    } catch (Exception e) {
-                        def errorMessage = "Ошибка очистки временных файлов ${params.BASE_NAME}: ${e.getMessage()}"
-                        echo "[${params.BASE_NAME}] ${errorMessage}"
-                        sendEmailNotification(errorMessage)
+                        sendEmailNotification(
+                            "Ошибка: ${errorMessage}",
+                            "<p>${errorMessage}</p><p>Подробности в логе Jenkins: ${BUILD_URL}/</p>",
+                            true
+                        )
                         error(errorMessage)
                     }
                 }
             }
         }
     }
-
     post {
+        always {
+            script {
+                echo "[${env.BASE_NAME}] Статус: ${currentBuild.currentResult}"
+            }
+        }
         success {
-            echo "[${params.BASE_NAME}] Pipeline completed successfully!"
+            script {
+                sendEmailNotification(
+                    'Успешно! Сборка базы',
+                    "<p>База <b>${params.BASE_NAME}</b> успешно собрана. Ошибок при сборке нет.</p>",
+                    false
+                )
+            }
         }
         failure {
-            echo "[${params.BASE_NAME}] Pipeline failed!"
-            sendEmailNotification("Сборка базы ${params.BASE_NAME} провалилась. Дополнения см. в логе сборки.")
+            script {
+                sendEmailNotification(
+                    'Ошибка! Сборка базы',
+                    "<p>Сборка базы <b>${params.BASE_NAME}</b> не произошла из-за ошибок, смотрите логи сборки.</p>",
+                    true
+                )
+            }
         }
-        always {
-            echo "[${params.BASE_NAME}] Финальный статус сборки: ${currentBuild.currentResult}"
+        unstable {
+            script {
+                sendEmailNotification(
+                    'Нестабильно! Сборка базы',
+                    "<p>Сборка базы <b>${params.BASE_NAME}</b> нестабильна, некритично, смотрите лог.</p>",
+                    true
+                )
+            }
+        }
+        cleanup {
+            bat "chcp 65001\n ${env.OSCRIPT_PATH} ${env.SCRIPT_CLEAN} ${env.DIR_NAME} ${params.ENABLE_LOG}"
         }
     }
 }
