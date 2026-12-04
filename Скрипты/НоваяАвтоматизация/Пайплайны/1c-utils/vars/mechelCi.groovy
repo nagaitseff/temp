@@ -40,7 +40,7 @@ def lock(String action, String target, String credentialId, boolean detailed) {
                 env.MECHEL_LOCK_TARGET = target
             }
             oneScript("Блокировка базы через оркестратор (${action})", env.MECHEL_LOCK_SCRIPT, action)
-            if (action != 'lock-and-kick') {
+            if (action in ['unlock', 'unlock-with-jobs']) {
                 env.MECHEL_LOCK_TARGET = ''
             }
         }
@@ -271,7 +271,12 @@ def restoreNightly(String source, String tokenId, String passwordId) {
         withCredentials([string(credentialsId: tokenId, variable: 'MECHEL_API_TOKEN')]) {
             withEnv(['MECHEL_RESTORE_USER=DataExchange']) {
                 withCredentials([string(credentialsId: passwordId, variable: 'MECHEL_ENTERPRISE_PASSWORD')]) {
-                    oneScript('Создать заявку на восстановление ночной базы', env.MECHEL_RESTORE_SCRIPT, 'create')
+                    if (!fileExists('restore-guid.txt')) {
+                        lock('check-free', env.MECHEL_RESTORE_TARGET, tokenId, env.MECHEL_LOG_LEVEL == 'DEBUG')
+                        oneScript('Создать заявку на восстановление ночной базы', env.MECHEL_RESTORE_SCRIPT, 'create')
+                    } else {
+                        info('Используется заявка исходной сборки.')
+                    }
                 }
             }
             def guid = readFile(file: 'restore-guid.txt', encoding: 'UTF-8').trim()
@@ -314,13 +319,150 @@ def fileSelection(boolean cf, boolean cfe) {
     return cf ? (cfe ? 'both' : 'cf') : (cfe ? 'cfe' : 'none')
 }
 
-def readNightlyManifest(String job, String requestedBuild = '') {
+def checkoutErp(String branch, String requestedCommit = '') {
+    if (!isErpBranchNameValid(branch)) {
+        error('Укажите корректное имя ветки, например develop или hotfix/2.5.27.107.')
+    }
+    if (requestedCommit && !(requestedCommit ==~ /(?:[0-9a-f]{40}|[0-9a-f]{64})/)) {
+        error('В состоянии сборки записан некорректный коммит.')
+    }
+    def remoteRef = 'refs/remotes/origin/' + branch
+    dir('erp-source') {
+        def operation = fileExists('.git') ? 'Обновление сохранённого клона' : 'Первичное получение репозитория'
+        echo "${operation}. Ветка ${branch}, каталог ${pwd()}."
+        bat label: 'Включить длинные пути для клона ERP', script: '''@echo off
+if not exist .git (
+    git init --quiet || exit /b 1
+)
+git config --local core.longpaths true
+'''
+        def revision = checkout(
+            changelog: false,
+            poll: false,
+            scm: [
+                $class: 'GitSCM',
+                branches: [[name: requestedCommit ?: remoteRef]],
+                doGenerateSubmoduleConfigurations: false,
+                extensions: [
+                    [$class: 'CloneOption', timeout: 5400, noTags: true, honorRefspec: true],
+                    [$class: 'CheckoutOption', timeout: 5400]
+                ],
+                userRemoteConfigs: [[
+                    name: 'origin',
+                    url: env.MECHEL_GIT_URL,
+                    credentialsId: env.GIT_CREDENTIALS_ID,
+                    refspec: '+refs/heads/' + branch + ':' + remoteRef
+                ]]
+            ]
+        )
+        if (requestedCommit && revision.GIT_COMMIT != requestedCommit) {
+            error('Не удалось получить точный коммит исходной сборки.')
+        }
+        env.MECHEL_ERP_COMMIT = revision.GIT_COMMIT
+        info("Ветка ${branch}, коммит ${env.MECHEL_ERP_COMMIT}.")
+        return env.MECHEL_ERP_COMMIT
+    }
+}
+
+boolean isErpBranchNameValid(String branch) {
+    branch != 'HEAD' && !branch.startsWith('-') && !branch.endsWith('.') && !branch.contains('..') &&
+        !branch.contains('@{') && !(branch =~ /[\x00-\x20\x7f$~^:?*\[\\]/) &&
+        branch.split('/', -1).every { part ->
+            part && !part.startsWith('.') && !part.endsWith('.lock')
+        }
+}
+
+def openCheckpoint(String prefix, String requestedBuild, Map plan) {
+    def origin = (requestedBuild ?: '').trim()
+    if (origin && (!(origin ==~ /[1-9][0-9]*/) || origin == env.BUILD_NUMBER)) {
+        error('В RESUME_BUILD укажите номер исходной сборки этой джобы.')
+    }
+    def directory = "${prefix}/${origin ?: env.BUILD_NUMBER}"
+    def identity = [version: 1, job: env.JOB_NAME, node: env.NODE_NAME, workspace: pwd(), plan: plan]
+    if (origin) {
+        if (!fileExists("${directory}/plan.json")) {
+            error("Нет состояния сборки #${origin} в этом workspace. Выберите тот же агент и рабочий каталог.")
+        }
+        if (readJSON(file: "${directory}/plan.json", returnPojo: true) != identity) {
+            error('Параметры отличаются от исходной сборки. Повторите тот же сценарий на том же агенте.')
+        }
+        def completed = "${directory}/complete.done"
+        if (fileExists(completed) && readFile(file: completed, encoding: 'UTF-8') == 'ok') {
+            error("Сборка #${origin} уже завершена. Для новой операции очистите RESUME_BUILD.")
+        }
+        info("Продолжение сборки #${origin}. Состояние ${directory}.")
+    } else {
+        dir(directory) {
+            writeJSON file: 'plan.json', json: identity
+        }
+    }
+    env.MECHEL_LOCK_BUILD_NUMBER = origin ?: env.BUILD_NUMBER
+    return directory.toString()
+}
+
+def checkpointDone(String key) {
+    def marker = "${env.MECHEL_RUN_DIR}/${key}.done"
+    return fileExists(marker) && readFile(file: marker, encoding: 'UTF-8') == 'ok'
+}
+
+def checkpoint(String key, Closure operation) {
+    if (checkpointDone(key)) {
+        info("Шаг ${key} уже завершен в исходной сборке.")
+        return
+    }
+    operation()
+    writeFile file: "${env.MECHEL_RUN_DIR}/${key}.done", text: 'ok', encoding: 'UTF-8'
+}
+
+def selectedFiles() {
+    return [cf: '1Cv8.cf', cfe: 'Mechel.cfe'].findAll { kind, fileName ->
+        env.MECHEL_BUILD_SELECTION in [kind, 'both']
+    }
+}
+
+def needsSelectedBuilds() {
+    return selectedFiles().any { kind, fileName ->
+        !checkpointDone("built-${kind}") || !fileExists("${env.MECHEL_RUN_DIR}/${fileName}")
+    }
+}
+
+def checkSelectedFiles() {
+    selectedFiles().each { kind, fileName ->
+        if (!fileExists("${env.MECHEL_RUN_DIR}/${fileName}")) {
+            error("Нет файла ${fileName}. Если его удалили после сбоя, верните в ${env.MECHEL_RUN_DIR} файл исходной сборки.")
+        }
+    }
+}
+
+def buildSelectedFiles(String description) {
+    selectedFiles().each { kind, fileName ->
+        if (checkpointDone("built-${kind}") && !fileExists("${env.MECHEL_RUN_DIR}/${fileName}")) {
+            info("Потерян локальный ${fileName}. Повтор сборки из исходного коммита.")
+            writeFile file: "${env.MECHEL_RUN_DIR}/built-${kind}.done", text: 'missing', encoding: 'UTF-8'
+        }
+        checkpoint("built-${kind}") {
+            withEnv(["MECHEL_BUILD_SELECTION=${kind}"]) {
+                dir('erp-source') {
+                    oneScript("Собрать ${fileName} ${description}", env.MECHEL_BUILD_SCRIPT, 'build')
+                }
+            }
+            if (!fileExists("${env.MECHEL_RUN_DIR}/${fileName}")) {
+                error("Сборка не создала ${fileName}.")
+            }
+        }
+    }
+    checkSelectedFiles()
+}
+
+def readNightlyManifest(String job, String requestedBuild = '', boolean useLocal = false) {
     def buildNumber = (requestedBuild ?: '').trim()
     if (buildNumber && !(buildNumber ==~ /[1-9][0-9]*/)) {
         error('Номер сборки-источника должен быть положительным целым.')
     }
-    copyArtifacts projectName: job, filter: 'mechel-nightly/*/nightly-build.json', flatten: true,
-        selector: buildNumber ? specific(buildNumber) : upstream(fallbackToLastSuccessful: false)
+    if (!useLocal) {
+        copyArtifacts projectName: job, filter: 'mechel-nightly/*/nightly-build.json', flatten: true,
+            selector: buildNumber ? specific(buildNumber) : upstream(fallbackToLastSuccessful: false)
+    }
     def manifest = readJSON file: 'nightly-build.json', returnPojo: true
     if (!(manifest instanceof Map) || !(manifest.version in [1, 2]) || !manifest.job || !(manifest.build ==~ /[1-9][0-9]*/)
         || (!(manifest.commit ==~ /(?:[0-9a-f]{40}|[0-9a-f]{64})/)
@@ -359,31 +501,43 @@ def archiveNightlyManifest() {
     archiveArtifacts artifacts: "${env.MECHEL_RUN_DIR}/nightly-build.json", allowEmptyArchive: false
 }
 
-def applyMechel(String credentialId) {
-    enterprise('load-cfe', 'Загрузить Mechel.cfe', 'load-mechel.log', credentialId)
-    enterprise('check-cfe', 'Проверить применимость Mechel', 'check-mechel.log', credentialId)
-    enterprise('apply-cfe', 'Применить расширение Mechel', 'apply-mechel.log', credentialId)
+def applyMechel(String credentialId, boolean resume = false) {
+    def operations = [
+        ['load-cfe', 'Загрузить Mechel.cfe', 'load-mechel.log'],
+        ['check-cfe', 'Проверить применимость Mechel', 'check-mechel.log'],
+        ['apply-cfe', 'Применить расширение Mechel', 'apply-mechel.log']
+    ]
+    operations.each { operation ->
+        def (action, title, log) = operation
+        if (resume) {
+            checkpoint(action) { dir(env.MECHEL_RUN_DIR) {
+                enterprise(action, title, log, credentialId)
+            } }
+        } else {
+            enterprise(action, title, log, credentialId)
+        }
+    }
 }
 
-def finishNightly(String tokenId, boolean detailed, String unlockAction) {
+def finishNightly(String tokenId = '', boolean detailed = false, String unlockAction = '') {
     if (env.MECHEL_LOCK_TARGET) {
-        catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'Не удалось снять блокировку базы') {
-            lock(unlockAction, env.MECHEL_LOCK_TARGET, tokenId, detailed)
-        }
+        info("При ошибке блокировка ${env.MECHEL_LOCK_TARGET} не снимается. Проверьте владельца #${env.MECHEL_LOCK_BUILD_NUMBER ?: env.BUILD_NUMBER}.")
     }
     if (env.MECHEL_RUN_DIR && fileExists(env.MECHEL_RUN_DIR)) {
         catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'Не удалось сохранить журналы') {
             archiveArtifacts artifacts: "${env.MECHEL_RUN_DIR}/*.log,${env.MECHEL_RUN_DIR}/restore-guid.txt,${env.MECHEL_RUN_DIR}/smoke-allure/**",
                 allowEmptyArchive: true
         }
-        dir(env.MECHEL_RUN_DIR) {
-            catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'Не удалось удалить локальные копии файлов') {
-                bat label: 'Удалить локальные файлы текущей сборки', script: '''@echo off
+        if (env.MECHEL_KEEP_BUILD_FILES != 'true' || checkpointDone('complete')) {
+            dir(env.MECHEL_RUN_DIR) {
+                catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'Не удалось удалить локальные копии файлов') {
+                    bat label: 'Удалить локальные файлы текущей сборки', script: '''@echo off
 for %%F in (1Cv8.cf Mechel.cfe fm_release_draft.epf draft-backup.sql) do (
     if exist "%%F" del /f /q "%%F"
     if exist "%%F" exit /b 1
 )
 '''
+                }
             }
         }
     }

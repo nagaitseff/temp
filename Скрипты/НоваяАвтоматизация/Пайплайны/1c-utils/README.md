@@ -95,7 +95,7 @@ pipeline {
 
 ### lock
 
-`lock(String action, String target, String credentialId, boolean detailed)` передает адресу базы токен оркестратора через Credentials Binding и вызывает `БлокировкаИБ.os`. Для ночной линии применяется `lock-and-kick`. Скрипт ставит блокировку начала сеансов и регламентных заданий, подтверждает владельца и завершает активные соединения. Библиотека помечает цель перед вызовом, поскольку ошибка завершения соединений возможна после установки блокировки. `unlock` снимает блокировку начала сеансов, `unlock-with-jobs` также разрешает регламентные задания. Скрипт проверяет владельца. Режим `lock` существует для прямого вызова с заданным интервалом, а автоматическое запоминание цели этим методом рассчитано на `lock-and-kick`.
+`lock(String action, String target, String credentialId, boolean detailed)` передает адресу базы токен оркестратора через Credentials Binding и вызывает `БлокировкаИБ.os`. Для ночной линии применяется `lock-and-kick`. Скрипт ставит блокировку начала сеансов и регламентных заданий, подтверждает владельца и завершает активные соединения. Библиотека помечает цель перед вызовом, поскольку ошибка завершения соединений возможна после установки блокировки. `unlock` снимает блокировку начала сеансов, `unlock-with-jobs` также разрешает регламентные задания. Скрипт проверяет владельца. Команда `check-free` проверяет, что перед восстановлением на цели нет блокировки. `lock` оставляет регламентные задания и действующие сеансы в их текущем состоянии. По умолчанию срок новой блокировки установлен до конца 2099 года. При продолжении `MECHEL_LOCK_BUILD_NUMBER` задает владельца из исходной сборки.
 
 В ночной линии после `planNightly` вызов выглядит как `mechelCi.lock('lock-and-kick', target, params.TOKEN, params.ENABLE_LOG)`. Завершение делегируется `finishNightly` с командой, принятой для этой базы.
 
@@ -124,7 +124,7 @@ pipeline {
 
 ### applyMechel
 
-`applyMechel(String credentialId)` вызывает `load-cfe`, `check-cfe` и `apply-cfe` в этом порядке. Использует `Mechel.cfe` из рабочего каталога сборки. Сохраняет `load-mechel.log`, `check-mechel.log` и `apply-mechel.log`. Пример после блокировки — `mechelCi.applyMechel(params.ENTERPRISE_PASSWORD)`. Если проверка падает, третий вызов пропускается, а загрузка CFE уже могла завершиться.
+`applyMechel(String credentialId, boolean resume = false)` вызывает `load-cfe`, `check-cfe` и `apply-cfe` в этом порядке. Использует `Mechel.cfe` из рабочего каталога сборки. Сохраняет `load-mechel.log`, `check-mechel.log` и `apply-mechel.log`. С `resume=true` метод сам входит в рабочий каталог и отмечает каждый вызов отдельно. Пример после блокировки — `mechelCi.applyMechel(params.ENTERPRISE_PASSWORD, true)`. Если проверка падает, третий вызов пропускается, а загрузка CFE уже могла завершиться.
 
 ## Ночная линия и манифесты
 
@@ -144,13 +144,49 @@ pipeline {
 
 `fileSelection(boolean cf, boolean cfe)` возвращает `none`, `cf`, `cfe` или `both`. Пример — `def selection = mechelCi.fileSelection(params.LOAD_CF, params.LOAD_EXT)`. Это общий формат договора с OneScript и манифестом. `none` следует проверять явно, поскольку непустая строка в Groovy истинна.
 
+### checkoutErp
+
+`checkoutErp(String branch, String requestedCommit = '')` получает выбранную ветку в `erp-source`, включает длинные пути только в локальном клоне и возвращает коммит. Передайте сохраненный хеш для продолжения работы из того же кода. Пример — `def commit = mechelCi.checkoutErp('develop')`.
+
+### isErpBranchNameValid
+
+`isErpBranchNameValid(String branch)` проверяет имя ветки перед передачей Git. Пример — `mechelCi.isErpBranchNameValid('hotfix/2.5.27.107')`. Существование ветки подтверждает checkout.
+
+### openCheckpoint
+
+`openCheckpoint(String prefix, String requestedBuild, Map plan)` сохраняет план на агенте либо сверяет его с исходной сборкой. Возвращает рабочую папку и выставляет `MECHEL_LOCK_BUILD_NUMBER` для проверки владельца. Вызывайте в корне workspace и записывайте результат в `env.MECHEL_RUN_DIR`. Пример — `env.MECHEL_RUN_DIR = mechelCi.openCheckpoint('mechel-draft', params.RESUME_BUILD, plan)`. В плане храните только параметры без секретов.
+
+### checkpointDone
+
+`checkpointDone(String key)` проверяет отметку завершенной операции в `MECHEL_RUN_DIR`. Пример — `mechelCi.checkpointDone('locked')` для обязательной проверки прежнего владельца. Вызывайте из корня workspace.
+
+### checkpoint
+
+`checkpoint(String key, Closure operation)` вызывает операцию и записывает отметку только после успешного возврата. Пример — `mechelCi.checkpoint('backup') { dir(env.MECHEL_RUN_DIR) { mechelCi.archiveDraft('backup', params.SQL_BACKUP_CREDENTIALS) } }`. Внешняя заявка на восстановление дополнительно защищена файлом GUID и маркером отправки.
+
+### selectedFiles
+
+`selectedFiles()` возвращает словарь выбранных режимов и имен файлов по `MECHEL_BUILD_SELECTION`. Пример — `def files = mechelCi.selectedFiles()`.
+
+### needsSelectedBuilds
+
+`needsSelectedBuilds()` сообщает, нужен ли checkout для сборки. Пример — `if (mechelCi.needsSelectedBuilds()) { mechelCi.checkoutErp(branch, savedCommit) }`.
+
+### checkSelectedFiles
+
+`checkSelectedFiles()` останавливает этап, если в рабочем каталоге нет файла из выбранного набора. Пример — `mechelCi.checkSelectedFiles()` после скачивания комплекта.
+
+### buildSelectedFiles
+
+`buildSelectedFiles(String description)` собирает выбранные CF и CFE из `erp-source` по одному. Успешные локальные файлы переиспользуются. При отсутствии ранее собранного файла он пересобирается из исходного коммита, который вызывающая джоба получила заранее. Пример — `mechelCi.buildSelectedFiles('из develop')`.
+
 ### startBundleUse
 
 `startBundleUse(String consumer, boolean completeSelection = true)` помечает участие в использовании комплекта через `bundle-status`. Вызывайте после чтения манифеста, до скачивания. Для 02 потребитель `mt`, для 04 — ID драфта из настроек. Если вручную выбрана часть файлов, передайте `false`. Такой запуск не подтверждает полное применение комплекта. Пример — `mechelCi.startBundleUse(draft.id, selected == bundle.selection)`. Итоговую отметку записывает `finishNightly`.
 
 ### readNightlyManifest
 
-`readNightlyManifest(String job, String requestedBuild = '')` копирует `nightly-build.json` в текущий каталог и возвращает проверенный словарь. Положительный `requestedBuild` выбирает конкретную сборку. Пустое значение ищет вызвавшую upstream-сборку. Поддерживаются версии 1 и 2, во второй нормализуются адрес МТ и список драфтов. Пример для 02 и 03 — `def bundle = mechelCi.readNightlyManifest('01_erp_develop_build', params.SOURCE_BUILD)`. Для 04 укажите `03_erp_trigger_release_drafts`.
+`readNightlyManifest(String job, String requestedBuild = '', boolean useLocal = false)` копирует `nightly-build.json` в текущий каталог и возвращает проверенный словарь. Положительный `requestedBuild` выбирает конкретную сборку. Пустое значение ищет вызвавшую upstream-сборку. Поддерживаются версии 1 и 2, во второй нормализуются адрес МТ и список драфтов. Пример для 02 и 03 — `def bundle = mechelCi.readNightlyManifest('01_erp_develop_build', params.SOURCE_BUILD)`. Для 04 укажите 03 для режима `dispatcher` или 01 для режима `nightly`. Если этот же манифест уже получен и проверен в исходном запуске, передайте `useLocal=true`, чтобы читать сохраненную копию.
 
 ### legacyDraftTargets
 
@@ -162,7 +198,7 @@ pipeline {
 
 ### finishNightly
 
-`finishNightly(String tokenId, boolean detailed, String unlockAction)` используется в `post.cleanup` джоб 01, 02 и 04. Если цель помечена, пытается снять свою блокировку. Архивирует журналы, GUID и результаты дымовых тестов, удаляет локальные копии известных файлов и сбрасывает код разрешения сеанса. Записывает результат использования комплекта, отправляет уведомление группе `dev` и убирает снимок настроек. Пример — `mechelCi.finishNightly(params.TOKEN, params.ENABLE_LOG, 'unlock-with-jobs')`. В 02 используется `unlock`, потому что по принятому процессу регламентные задания в этой базе остаются заблокированными.
+`finishNightly()` архивирует журналы и GUID, записывает статус использования комплекта, удаляет подтвержденные временные файлы и отправляет итог группе `dev`. После прерванного запуска локальные CF/CFE сохраняются для повтора. Пример — `mechelCi.finishNightly()` в `post.cleanup`. Старая форма с тремя аргументами поддерживается. Базу открывает последний успешный этап Jenkinsfile.
 
 ## Как развивать модуль
 

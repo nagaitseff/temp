@@ -134,6 +134,10 @@
 		Задание.Действие = "install-extension";
 		Задание.ФайлРасширения = Расширение.Путь;
 		Задание.Вставить("ИмяРасширения", Расширение.Имя);
+		Если Действие = "install-extension"
+			И ПолучитьПеременнуюСреды("MECHEL_SKIP_EXTRA_EXTENSION_APPLICABILITY") = "true" Тогда
+			Задание.Действие = "install-extension-without-check";
+		КонецЕсли;
 	ИначеЕсли Действие = "toolkit-roles" Тогда
 		Задание.Вставить("ПропускатьОтсутствующих",
 			НРег(ПолучитьПеременнуюСреды("MECHEL_TOOLKIT_SKIP_MISSING_USERS")) = "true");

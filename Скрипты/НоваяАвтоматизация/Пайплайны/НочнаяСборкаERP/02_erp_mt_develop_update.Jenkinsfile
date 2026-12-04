@@ -13,6 +13,7 @@ pipeline {
     parameters {
         string(name: 'LABEL', defaultValue: 'erp_nightly', description: 'Метка Windows-агента Jenkins.')
         string(name: 'SOURCE_BUILD', defaultValue: '', description: 'Номер сборки 01_erp_develop_build. При автоматическом запуске берется вызвавшая сборка.')
+        string(name: 'RESUME_BUILD', defaultValue: '', description: 'Номер исходной незавершенной сборки 02. Повторите ее параметры на том же агенте.')
         booleanParam(name: 'ENABLE_LOG', defaultValue: false, description: 'Подробный журнал Mechel уровня DEBUG.')
         credentials(name: 'TOKEN', credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
             defaultValue: 'erp-restore-api-token', required: true, description: 'Токен оркестратора.')
@@ -23,10 +24,17 @@ pipeline {
         stage('Получение манифеста сборки develop') {
             steps {
                 script {
-                    def target = mechelCi.loadSettings().nightly.mtTarget
+                    def settings = mechelCi.loadSettings()
+                    def target = settings.nightly.mtTarget
                     mechelCi.nightlyWorkspace(target, params.ENABLE_LOG)
+                    def plan = [target: target, source: params.SOURCE_BUILD?.trim() ?: '',
+                        version: settings.platformVersion, artifactsRoot: settings.artifactsRoot]
+                    env.MECHEL_RUN_DIR = mechelCi.openCheckpoint('mechel-mt', params.RESUME_BUILD, plan)
+                    env.MECHEL_KEEP_BUILD_FILES = 'true'
+                    def useLocal = mechelCi.checkpointDone('manifest')
                     dir(env.MECHEL_RUN_DIR) {
-                        def bundle = mechelCi.readNightlyManifest('01_erp_develop_build', params.SOURCE_BUILD)
+                        env.MECHEL_CONFIG_DIR = pwd()
+                        def bundle = mechelCi.readNightlyManifest('01_erp_develop_build', params.SOURCE_BUILD, useLocal)
                         if (bundle.version == 2 && bundle.mtTarget != target) {
                             error('Адрес базы МТ изменился после публикации комплекта. Выберите новый комплект.')
                         }
@@ -35,6 +43,7 @@ pipeline {
                         env.MECHEL_BUILD_SELECTION = bundle.selection
                         env.MECHEL_DEVELOP_BUILD = bundle.build
                     }
+                    mechelCi.checkpoint('manifest') {}
                     currentBuild.description = "${target}. Комплект develop #${env.MECHEL_DEVELOP_BUILD}"
                 }
             }
@@ -45,8 +54,11 @@ pipeline {
                 script {
                     mechelCi.startBundleUse('mt')
                     mechelCi.planNightly()
-                    dir(env.MECHEL_RUN_DIR) {
+                    mechelCi.checkpoint('fetched') { dir(env.MECHEL_RUN_DIR) {
                         mechelCi.oneScript('Скопировать выбранные файлы комплекта', env.MECHEL_PREPARE_SCRIPT, 'fetch')
+                    } }
+                    mechelCi.checkSelectedFiles()
+                    dir(env.MECHEL_RUN_DIR) {
                         mechelCi.checkNightlyFiles(true)
                         mechelCi.enterprise('check-login', 'Проверить параметры входа DataExchange', 'check-login.log', params.ENTERPRISE_PASSWORD)
                     }
@@ -58,36 +70,60 @@ pipeline {
             options { timeout(time: 165, unit: 'MINUTES') }
             stages {
                 stage('Блокировка базы и завершение сеансов') {
+                    when { expression { !mechelCi.checkpointDone('ready-to-unlock') } }
                     steps { script {
-                        mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
+                        withEnv(["MECHEL_REQUIRE_OWN_LOCK=${mechelCi.checkpointDone('locked')}"]) {
+                            mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
+                        }
+                        mechelCi.checkpoint('locked') {}
                     } }
                 }
                 stage('Загрузка и применение основной конфигурации') {
                     when { expression { env.MECHEL_BUILD_SELECTION in ['cf', 'both'] } }
-                    steps { dir(env.MECHEL_RUN_DIR) { script {
-                        mechelCi.enterprise('apply-cf', 'Загрузить и применить 1Cv8.cf', 'apply-cf.log', params.ENTERPRISE_PASSWORD)
-                    } } }
+                    steps { script {
+                        mechelCi.checkpoint('apply-cf') { dir(env.MECHEL_RUN_DIR) {
+                            mechelCi.enterprise('apply-cf', 'Загрузить и применить 1Cv8.cf', 'apply-cf.log', params.ENTERPRISE_PASSWORD)
+                        } }
+                    } }
                 }
                 stage('Загрузка и проверка расширения Mechel') {
                     when { expression { env.MECHEL_BUILD_SELECTION in ['cfe', 'both'] } }
-                    steps { dir(env.MECHEL_RUN_DIR) { script { mechelCi.applyMechel(params.ENTERPRISE_PASSWORD) } } }
+                    steps { script { mechelCi.applyMechel(params.ENTERPRISE_PASSWORD, true) } }
                 }
                 stage('Монопольное обновление ERP') {
-                    steps { dir(env.MECHEL_RUN_DIR) { script {
-                        mechelCi.enterprise('update', 'Запустить монопольное обновление', 'update-erp.log', params.ENTERPRISE_PASSWORD)
-                    } } }
+                    steps { script {
+                        mechelCi.checkpoint('update') { dir(env.MECHEL_RUN_DIR) {
+                            mechelCi.enterprise('update', 'Запустить монопольное обновление', 'update-erp.log', params.ENTERPRISE_PASSWORD)
+                        } }
+                    } }
                 }
                 stage('Снятие блокировки базы') {
                     steps { script {
+                        mechelCi.checkpoint('ready-to-unlock') {}
                         mechelCi.lock('unlock', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
+                        mechelCi.checkpoint('complete') {}
                     } }
                 }
             }
         }
     }
     post {
+        success {
+            script {
+                if (env.MECHEL_BUILD_SELECTION == 'none') {
+                    mechelCi.checkpoint('complete') {}
+                }
+            }
+        }
+        unsuccessful {
+            script {
+                if (env.MECHEL_KEEP_BUILD_FILES == 'true') {
+                    mechelCi.info("Для продолжения укажите RESUME_BUILD=${env.MECHEL_LOCK_BUILD_NUMBER} на том же агенте.")
+                }
+            }
+        }
         cleanup {
-            script { mechelCi.finishNightly(params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG', 'unlock') }
+            script { mechelCi.finishNightly() }
         }
     }
 }

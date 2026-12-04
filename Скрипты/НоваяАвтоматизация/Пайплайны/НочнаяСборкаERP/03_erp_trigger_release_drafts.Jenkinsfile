@@ -54,6 +54,7 @@ pipeline {
                         }
                         mechelCi.info("Постановка ${base} в очередь по манифесту сборки #${env.BUILD_NUMBER}.")
                         build job: '04_erp_release_draft_update', wait: false, parameters: [
+                            string(name: 'ARTIFACT_SOURCE', value: 'dispatcher'),
                             string(name: 'SOURCE_BUILD', value: env.BUILD_NUMBER),
                             string(name: 'LABEL', value: params.DRAFT_LABEL),
                             string(name: 'BASE_NAME', value: base),
