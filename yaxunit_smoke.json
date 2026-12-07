@@ -1,0 +1,34 @@
+{
+  "reportPath": ".\\allure\\smoke",
+  "closeAfterTests": true,
+  "filter": {
+    "extensions": [
+      "YAXUNIT",
+      "Smoke"
+    ]
+  },
+  "settings": {
+    "ВТранзакции": false
+  },
+  "reportFormat": "allure",
+  "showReport": false,
+  "logging": {
+    "file": ".\\allure\\smoke\\bug_logs.log",
+    "console": false,
+    "enable": true,
+    "level": "error"
+  },
+  "exitCode": "",
+  "projectPath": ".\\",
+  "ДымовыеТесты": {
+    "Использовать": true,
+    "ОткрытиеФорм": true
+   },
+   "rpc": {
+    "port": 0,
+    "enable": false,
+    "key": "",
+    "transport": "ws"
+  },
+  "ПодключатьВнешниеКомпоненты": true
+}
