@@ -39,13 +39,6 @@ pipeline {
                     def checks = checkBase ? 'доступ к публикации и чтение блокировки' : 'доступ к публикации'
                     currentBuild.description = checkBase ? "${scope}. ${testBase}" : scope
                     mechelCi.info("Агент ${env.NODE_NAME}. CHECK_SCOPE=${scope}. Проверяем ${checks}.")
-                    mechelCi.info('Определяем учетную запись Windows агента. Лимит 30 секунд.')
-                    def account = timeout(time: 30, unit: 'SECONDS') {
-                        bat(label: 'Определить учетную запись Windows агента',
-                            returnStdout: true, encoding: 'UTF-8',
-                            script: '@chcp 65001 >nul\n@"%SystemRoot%\\System32\\whoami.exe"').trim()
-                    }
-                    mechelCi.info("Учетная запись Windows агента: ${account}.")
 
                     mechelCi.info('Читаем общие настройки ERP. Лимит 1 минута.')
                     timeout(time: 1, unit: 'MINUTES') {
