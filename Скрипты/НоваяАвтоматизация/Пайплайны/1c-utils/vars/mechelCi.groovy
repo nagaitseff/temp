@@ -198,19 +198,36 @@ def joinPath(String directory, String name) {
 }
 
 def loadSettings() {
-    def source = windowsPath(env.MECHEL_SETTINGS_FILE ?: '\\\\ukm-sapp108\\ERP_Project\\erp-automation.json', 'MECHEL_SETTINGS_FILE')
+    def primarySource = windowsPath(env.MECHEL_SETTINGS_FILE ?: '\\\\ukm-sapp108\\ERP_Project\\erp-automation.json', 'MECHEL_SETTINGS_FILE')
+    def fallbackDirectory = windowsPath(env.MECHEL_SCRIPTS_DIR ?: 'C:\\OneScript_2\\api', 'MECHEL_SCRIPTS_DIR')
+    def fallbackSource = joinPath(fallbackDirectory, 'erp-automation.json')
+    def sources = primarySource.equalsIgnoreCase(fallbackSource) ? [primarySource] : [primarySource, fallbackSource]
+    def sourceIndex = 0
+    def settingsText
+    retry(sources.size()) {
+        def source = sources[sourceIndex]
+        if (sourceIndex > 0) {
+            echo "WARN: основной файл настроек ERP не прочитан. Пробуем резервный файл ${source}."
+        }
+        sourceIndex += 1
+        info("Читаем настройки ERP из ${source}. Лимит 20 секунд.")
+        def separator = source.lastIndexOf('\\')
+        try {
+            settingsText = timeout(time: 20, unit: 'SECONDS') {
+                dir(source.substring(0, separator + 1)) {
+                    readFile file: source.substring(separator + 1), encoding: 'UTF-8'
+                }
+            }
+        } catch (IOException failure) {
+            error("Агент ${env.NODE_NAME} не смог прочитать ${source}. Проверьте наличие файла и права чтения. ${failure.message}")
+        }
+        info("Настройки ERP прочитаны из ${source}.")
+    }
+
     env.MECHEL_SETTINGS_DIR = "mechel-settings/${env.BUILD_NUMBER}"
-    info("Настройки ERP — ${source}.")
     def config
     dir(env.MECHEL_SETTINGS_DIR) {
-        def copyStatus = withEnv(["MECHEL_CONFIG_SOURCE=${source}"]) {
-            bat label: 'Скопировать настройки ERP для запуска', returnStatus: true, script: '''@echo off
-copy /Y "%MECHEL_CONFIG_SOURCE%" "erp-automation.json" >nul
-'''
-        }
-        if (copyStatus != 0) {
-            error("Агент не смог прочитать ${source}. Проверьте наличие файла и права учетной записи Jenkins.")
-        }
+        writeFile file: 'erp-automation.json', text: settingsText, encoding: 'UTF-8'
         config = readJSON file: 'erp-automation.json', returnPojo: true
         env.MECHEL_SETTINGS_SNAPSHOT = pwd() + '/erp-automation.json'
         env.MECHEL_SCRIPT_LAUNCHER = pwd() + '/run.os'
@@ -270,7 +287,7 @@ copy /Y "%MECHEL_CONFIG_SOURCE%" "erp-automation.json" >nul
     env.MECHEL_IBCMD_EXE = joinPath(platformBin, 'ibcmd.exe')
     env.MECHEL_GIT_URL = config.repository.url
     env.GIT_CREDENTIALS_ID = config.repository.credentialId
-    env.MECHEL_MAILING_LIST = windowsPath(config.mailingList ?: source.substring(0, source.lastIndexOf('\\') + 1) + 'mailing-list.json', 'mailingList')
+    env.MECHEL_MAILING_LIST = windowsPath(config.mailingList ?: primarySource.substring(0, primarySource.lastIndexOf('\\') + 1) + 'mailing-list.json', 'mailingList')
     return config
 }
 

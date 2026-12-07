@@ -21,7 +21,12 @@ pipeline {
 
     stages {
         stage('Проверка API оркестратора') {
-            agent { label "${params.LABEL?.trim() ?: 'erp_nightly'}" }
+            agent {
+                node {
+                    label "${params.LABEL?.trim() ?: 'erp_nightly'}"
+                    customWorkspace 'mechel-api-check'
+                }
+            }
             options { timeout(time: 8, unit: 'MINUTES') }
 
             steps {
@@ -40,8 +45,8 @@ pipeline {
                     currentBuild.description = checkBase ? "${scope}. ${testBase}" : scope
                     mechelCi.info("Агент ${env.NODE_NAME}. CHECK_SCOPE=${scope}. Проверяем ${checks}.")
 
-                    mechelCi.info('Читаем общие настройки ERP. Лимит 1 минута.')
-                    timeout(time: 1, unit: 'MINUTES') {
+                    mechelCi.info('Загружаем общие настройки ERP. Общий лимит 2 минуты.')
+                    timeout(time: 2, unit: 'MINUTES') {
                         mechelCi.loadSettings()
                     }
                     def scriptPath = env.MECHEL_DIAGNOSTIC_SCRIPT
