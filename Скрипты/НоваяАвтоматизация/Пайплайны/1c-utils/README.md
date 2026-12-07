@@ -79,7 +79,7 @@ pipeline {
 
 ### loadSettings
 
-`loadSettings()` читает `erp-automation.json` с пути из `MECHEL_SETTINGS_FILE` или из `\\ukm-sapp108\ERP_Project`. Каждый запуск получает отдельную копию в `mechel-settings/<номер>`, проверенные адреса и пути. В той же папке создаются `run.os` и `oscript.cfg` для поиска пакетов OneScript. Метод возвращает словарь настроек и заполняет `env` путями к программам, скриптам и файлу рассылки. Выполняйте на агенте в начале джобы до обращения к базе. Пример — `def settings = mechelCi.loadSettings()`.
+`loadSettings()` читает `erp-automation.json` с пути из `MECHEL_SETTINGS_FILE` или из `\\ukm-sapp108\ERP_Project`. Каждый запуск получает отдельную копию в `mechel-settings/<номер>`, проверенные адреса и пути. В той же папке создаются `run.os` и `oscript.cfg` для поиска пакетов OneScript. Метод возвращает словарь настроек и заполняет `env` путями к программам, скриптам и файлу рассылки. Адрес из `orchestrator.url` передает в `MECHEL_API_URL`. Выполняйте на агенте в начале джобы до обращения к базе. Пример — `def settings = mechelCi.loadSettings()`.
 
 Снимок нужен, чтобы редактирование сетевого файла между этапами не поменяло параметры уже начатого запуска. Файл `mailing-list.json` читается отдельно в момент отправки письма. [Схема настроек и добавление драфта](../НочнаяСборкаERP/README.md#общие-настройки-erp)
 
@@ -93,9 +93,13 @@ pipeline {
 
 `oneScript(String title, String scriptPath, String action = '', boolean captureOutput = false)` проверяет наличие интерпретатора и файла на агенте, проверяет форму имени подкоманды и вызывает `bat` в UTF-8. Если создан снимок настроек, использует его запускатель и передает путь локального JSON. При `captureOutput=true` возвращает стандартный вывод. Используйте этот режим для короткого машинного ответа вроде JSON, затем проверьте его формат. Ненулевой код процесса останавливает шаг. Примеры — `mechelCi.oneScript('Проверить API', env.MECHEL_DIAGNOSTIC_SCRIPT)` при доступном токене и `def output = mechelCi.oneScript('Прочитать план', env.MECHEL_PREPARE_SCRIPT, 'plan', true)`.
 
+### withInfobaseCredentials
+
+`withInfobaseCredentials(String credentialId, Closure operation)` на время указанного блока передает необязательный Jenkins **Username with password** как `MECHEL_INFOBASE_USER` и `MECHEL_INFOBASE_PASSWORD`. При пустом ID запускает блок без связывания секрета. Пример — `mechelCi.withInfobaseCredentials(params.INFOBASE_CREDENTIALS) { mechelCi.oneScript('Проверить API', env.MECHEL_DIAGNOSTIC_SCRIPT) }`.
+
 ### lock
 
-`lock(String action, String target, String credentialId, boolean detailed)` передает адресу базы токен оркестратора через Credentials Binding и вызывает `БлокировкаИБ.os`. Для ночной линии применяется `lock-and-kick`. Скрипт ставит блокировку начала сеансов и регламентных заданий, подтверждает владельца и завершает активные соединения. Библиотека помечает цель перед вызовом, поскольку ошибка завершения соединений возможна после установки блокировки. `unlock` снимает блокировку начала сеансов, `unlock-with-jobs` также разрешает регламентные задания. Скрипт проверяет владельца. Команда `check-free` проверяет, что перед восстановлением на цели нет блокировки. `lock` оставляет регламентные задания и действующие сеансы в их текущем состоянии. По умолчанию срок новой блокировки установлен до конца 2099 года. При продолжении `MECHEL_LOCK_BUILD_NUMBER` задает владельца из исходной сборки.
+`lock(String action, String target, String credentialId, boolean detailed, String infobaseCredentialId = '')` передает адресу базы токен оркестратора через Credentials Binding и вызывает `БлокировкаИБ.os`. Для ночной линии применяется `lock-and-kick`. Скрипт ставит блокировку начала сеансов и регламентных заданий, подтверждает владельца и завершает активные соединения. Библиотека помечает цель перед вызовом, поскольку ошибка завершения соединений возможна после установки блокировки. `unlock` снимает блокировку начала сеансов, `unlock-with-jobs` также разрешает регламентные задания. Скрипт проверяет владельца. Команда `check-free` проверяет, что перед восстановлением на цели нет блокировки. `lock` оставляет регламентные задания и действующие сеансы в их текущем состоянии. По умолчанию срок новой блокировки установлен до конца 2099 года. При продолжении `MECHEL_LOCK_BUILD_NUMBER` задает владельца из исходной сборки.
 
 В ночной линии после `planNightly` вызов выглядит как `mechelCi.lock('lock-and-kick', target, params.TOKEN, params.ENABLE_LOG)`. Завершение делегируется `finishNightly` с командой, принятой для этой базы.
 
@@ -120,7 +124,7 @@ pipeline {
 
 ### restoreNightly
 
-`restoreNightly(String source, String tokenId, String passwordId)` проверяет адреса, создает заявку с текущей целью, записывает ее GUID в `restore-guid.txt` и ждет результат до 120 минут. Для создания заявки пароль `DataExchange` передается отдельно от токена. Опрашивающая команда использует токен и сохраненный GUID. Пример — `mechelCi.restoreNightly(settings.nightly.restoreSource, params.TOKEN, params.ENTERPRISE_PASSWORD)` в рабочем каталоге сборки. При обрыве после принятия заявки проверяйте ее по GUID, прежде чем создавать новую.
+`restoreNightly(String source, String tokenId, String passwordId, String infobaseCredentialId = '')` проверяет адреса, создает заявку с текущей целью, записывает ее GUID в `restore-guid.txt` и ждет результат до 120 минут. Пятый аргумент `lock` и четвертый аргумент `restoreNightly` принимают ID учетной записи управления ИБ, которую используют для операций блокировки и проверки свободного приемника. Для создания заявки пароль `DataExchange` передается отдельно от токена. Опрашивающая команда использует токен и сохраненный GUID. Пример — `mechelCi.restoreNightly(settings.nightly.restoreSource, params.TOKEN, params.ENTERPRISE_PASSWORD)` в рабочем каталоге сборки. При обрыве после принятия заявки проверяйте ее по GUID, прежде чем создавать новую.
 
 ### applyMechel
 

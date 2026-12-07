@@ -26,6 +26,7 @@ TARGET = "Кластер:6541|Приёмник с пробелом"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--oscript", default="oscript")
+    parser.add_argument("--library-root", type=Path, help="System packages when testing a portable OneScript")
     args = parser.parse_args()
     calls = []
     block_calls = []
@@ -79,7 +80,10 @@ def main():
         shutil.copy2(library / "package-loader.os", agent / "lib" / "mechel")
         script = agent / "api" / "ВосстановитьИБ.os"
         script.parent.mkdir()
-        (script.parent / "oscript.cfg").write_text(f"lib.additional = {agent / 'lib'}\n", encoding="utf-8")
+        system_config = f"lib.system = {args.library_root.resolve()}\n" if args.library_root else ""
+        (script.parent / "oscript.cfg").write_text(
+            system_config + f"lib.additional = {agent / 'lib'}\n", encoding="utf-8"
+        )
         shutil.copy2(here.parent / script.name, script)
         shutil.copy2(here.parent / "ЗащитаПриемника.os", script.parent)
 

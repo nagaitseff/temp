@@ -38,7 +38,7 @@
 ## Подключение
 
 1. Добавьте [mechelCi.groovy](../1c-utils/vars/mechelCi.groovy) в каталог vars существующей Jenkins Shared Library 1c-utils.
-2. На Windows-агентах для 01, 02 и 04 установите [mechel 2.0.6](../../Библиотека/mechel/README.md), v8find и 1С 8.3.27.2342 x64. На 01 и на 04 в режиме `branch` также нужны Git и ibcmd.exe этой же версии. Для монопольного обновления нужен ЗакрытьПредприятие.epf из Vanessa Runner.
+2. На Windows-агентах для 01, 02 и 04 установите [mechel 2.0.7](../../Библиотека/mechel/README.md), v8find и 1С 8.3.27.2342 x64. На 01 и на 04 в режиме `branch` также нужны Git и ibcmd.exe этой же версии. Для монопольного обновления нужен ЗакрытьПредприятие.epf из Vanessa Runner.
 3. Положите [erp-automation.json](../../Библиотека/mechel/settings/erp-automation.json) в `\\ukm-sapp108\ERP_Project`. В каталоге скриптов на агентах, по умолчанию `C:\OneScript_2\api`, обновите [скрипты ночной сборки](../../Скрипты/НочнаяСборкаERP) и [скрипты подготовки ИБ](../../Скрипты/ПодготовкаИБ). Для необязательных операций положите в каталог плагинов обновленный [НастроитьInfostartToolkit.epf](../../plugins/НастроитьInfostartToolkit.epf), а также `InfostartToolkitCORP.cfe`, `YAxUnit.cfe`, `fm_develop.epf` и `fm_draft.epf` на агентах соответствующих джоб.
 4. Проверьте Jenkins Credentials. JenkinsReader читает ERP, erp-dataexchange-password содержит пароль DataExchange, erp-restore-api-token дает права на GetInfobaseBlock, SetInfobaseBlock и KillAllSessionsAndConnections. Для RESTORE_COPY токен должен также разрешать создание и опрос заявки на восстановление ERP_UNION_NIGHTLY из ERP_YKUZ. Если пароли в базах различаются, выберите подходящий Secret Text в ENTERPRISE_PASSWORD для соответствующей джобы. [Контракт API](../../Библиотека/mechel/docs/КОНТРАКТ_API.md)
 5. Всем агентам нужно чтение `\\ukm-sapp108\ERP_Project`, где лежат настройки и `mailing-list.json`. Адресаты для ночной линии берутся из массива `dev`. Запись в сетевые настройки нужна тем, кто меняет состав баз и пути запуска. Агенту 01 нужна запись в `artifactsRoot\develop` для публикации. Агентам 02 и 04 нужны чтение комплекта и запись в его подпапку `state`.
@@ -52,6 +52,8 @@
 
 Джобы 01–04, 99, Universal builder и ПроверитьАПИ берут один файл `\\ukm-sapp108\ERP_Project\erp-automation.json`. Каждый запуск работает со своей копией. Новые изменения вступают в силу при следующем запуске. Если файл надо перенести, задайте его полный путь в переменной `MECHEL_SETTINGS_FILE` на агенте или в Jenkins.
 
+Для 01, 02 и 04 поле `INFOBASE_CREDENTIALS` обычно оставляйте пустым. Выбирайте **Username with password**, если управление этой ИБ не настроено на стороне оркестратора. Для восстановления используйте учетную запись управления, пароль которой заявка не меняет.
+
 После установки общей библиотеки и скриптов начните с `ПроверитьАПИ` на нужном агенте. В журнале она покажет путь к настройкам и установленной библиотеке. Для проверки доступа к артефактам запустите `99_erp_cleanup` со снятым `APPLY_CHANGES` и откройте `cleanup.log`.
 
 | Поле | Что меняет |
@@ -61,6 +63,7 @@
 | `runtime.libraryDirectory`, `runtime.additionalLibraryDirectory` | Необязательные пути к системным и дополнительным пакетам OneScript. Во втором случае укажите каталог, внутри которого лежит папка `mechel`. |
 | `runtime.pluginsDirectory`, `runtime.updateEpf` | Необязательные пути к плагинам и обработке монопольного обновления. По умолчанию используются `plugins` внутри каталога скриптов и обработка Vanessa Runner внутри системных пакетов. |
 | `runtime.platformRoot`, `platformVersion` | Корень установки клиента 1С для Universal builder и точная версия платформы для всей автоматизации. Ночная линия находит установленную версию через `v8find`. |
+| `orchestrator.url` | HTTP(S)-адрес веб-публикации оркестратора до `/hs/`. Джоба передает его OneScript в `MECHEL_API_URL`. Меняйте в общем JSON. |
 | `artifactsRoot` | Общая сетевая папка комплектов и архивов сборок. |
 | `mailingList` | Необязательный полный путь к файлу рассылки. По умолчанию берется `mailing-list.json` рядом с настройками. |
 | `repository` | `url` репозитория ERP и `credentialId` для доступа. |

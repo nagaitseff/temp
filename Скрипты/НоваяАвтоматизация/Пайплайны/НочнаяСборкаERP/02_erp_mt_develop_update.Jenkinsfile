@@ -15,6 +15,10 @@ pipeline {
         string(name: 'SOURCE_BUILD', defaultValue: '', description: 'Номер сборки 01_erp_develop_build. При автоматическом запуске берется вызвавшая сборка.')
         string(name: 'RESUME_BUILD', defaultValue: '', description: 'Номер исходной незавершенной сборки 02. Повторите ее параметры на том же агенте.')
         booleanParam(name: 'ENABLE_LOG', defaultValue: false, description: 'Подробный журнал Mechel уровня DEBUG.')
+        credentials(name: 'INFOBASE_CREDENTIALS',
+            credentialType: 'com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl',
+            defaultValue: '', required: false,
+            description: 'Необязательно. Учетная запись управления ИБ для оркестратора, если она не настроена на сервере. При восстановлении используйте учетную запись, пароль которой не меняется заявкой.')
         credentials(name: 'TOKEN', credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
             defaultValue: 'erp-restore-api-token', required: true, description: 'Токен оркестратора.')
         credentials(name: 'ENTERPRISE_PASSWORD', credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
@@ -73,7 +77,7 @@ pipeline {
                     when { expression { !mechelCi.checkpointDone('ready-to-unlock') } }
                     steps { script {
                         withEnv(["MECHEL_REQUIRE_OWN_LOCK=${mechelCi.checkpointDone('locked')}"]) {
-                            mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
+                            mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG', params.INFOBASE_CREDENTIALS)
                         }
                         mechelCi.checkpoint('locked') {}
                     } }
@@ -100,7 +104,7 @@ pipeline {
                 stage('Снятие блокировки базы') {
                     steps { script {
                         mechelCi.checkpoint('ready-to-unlock') {}
-                        mechelCi.lock('unlock', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
+                        mechelCi.lock('unlock', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG', params.INFOBASE_CREDENTIALS)
                         mechelCi.checkpoint('complete') {}
                     } }
                 }

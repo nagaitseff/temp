@@ -32,14 +32,24 @@ chcp 65001 >nul
     }
 }
 
-def lock(String action, String target, String credentialId, boolean detailed) {
+def withInfobaseCredentials(String credentialId, Closure operation) {
+    if (credentialId) {
+        return withCredentials([usernamePassword(credentialsId: credentialId, usernameVariable: 'MECHEL_INFOBASE_USER',
+            passwordVariable: 'MECHEL_INFOBASE_PASSWORD')]) { operation() }
+    }
+    return operation()
+}
+
+def lock(String action, String target, String credentialId, boolean detailed, String infobaseCredentialId = '') {
     withEnv(["MECHEL_RESTORE_TARGET=${target}", "MECHEL_LOG_LEVEL=${detailed ? 'DEBUG' : 'INFO'}"]) {
         withCredentials([string(credentialsId: credentialId, variable: 'MECHEL_API_TOKEN')]) {
             if (action == 'lock-and-kick') {
                 // Запрос мог применить блокировку до ошибки завершения сеансов.
                 env.MECHEL_LOCK_TARGET = target
             }
-            oneScript("Блокировка базы через оркестратор (${action})", env.MECHEL_LOCK_SCRIPT, action)
+            withInfobaseCredentials(infobaseCredentialId) {
+                oneScript("Блокировка базы через оркестратор (${action})", env.MECHEL_LOCK_SCRIPT, action)
+            }
             if (action in ['unlock', 'unlock-with-jobs']) {
                 env.MECHEL_LOCK_TARGET = ''
             }
@@ -175,6 +185,12 @@ copy /Y "%MECHEL_CONFIG_SOURCE%" "erp-automation.json" >nul
         || !(config.platformVersion ==~ /[0-9]+(\.[0-9]+){3}/)) {
         error('Проверьте разделы runtime, nightly, repository и platformVersion в erp-automation.json.')
     }
+    def orchestratorUrl = config.orchestrator instanceof Map ? config.orchestrator.url : null
+    if (!(orchestratorUrl instanceof String)
+        || !(orchestratorUrl.trim() ==~ /(?i)https?:\/\/[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{1,5})?\/(?:(?!\.{1,2}\/)[A-Za-z0-9._~%-]+\/)*hs\/?/)) {
+        error('В erp-automation.json заполните orchestrator.url. Укажите HTTP(S)-адрес публикации до /hs/ включительно, без учетных данных и параметров запроса.')
+    }
+    env.MECHEL_API_URL = orchestratorUrl.trim().replaceFirst(/\/?$/, '/')
     config.drafts = draftTargets(config.drafts)
     config.nightly.target = baseAddress(config.nightly.target, 'nightly.target')
     config.nightly.restoreSource = baseAddress(config.nightly.restoreSource, 'nightly.restoreSource')
@@ -263,7 +279,7 @@ def startBundleUse(String consumer, boolean completeSelection = true) {
     env.MECHEL_BUNDLE_COMPLETE_SELECTION = completeSelection.toString()
 }
 
-def restoreNightly(String source, String tokenId, String passwordId) {
+def restoreNightly(String source, String tokenId, String passwordId, String infobaseCredentialId = '') {
     withEnv(["MECHEL_RESTORE_SOURCE=${source}", 'MECHEL_RESTORE_MAKE_COPY=false',
              'MECHEL_RESTORE_MODE=restore', 'MECHEL_RESTORE_GUID=', 'MECHEL_RESTORE_OSNAME=',
              'MECHEL_RESTORE_WAIT_MINUTES=120', 'MECHEL_RESTORE_GUID_FILE=restore-guid.txt']) {
@@ -272,7 +288,7 @@ def restoreNightly(String source, String tokenId, String passwordId) {
             withEnv(['MECHEL_RESTORE_USER=DataExchange']) {
                 withCredentials([string(credentialsId: passwordId, variable: 'MECHEL_ENTERPRISE_PASSWORD')]) {
                     if (!fileExists('restore-guid.txt')) {
-                        lock('check-free', env.MECHEL_RESTORE_TARGET, tokenId, env.MECHEL_LOG_LEVEL == 'DEBUG')
+                        lock('check-free', env.MECHEL_RESTORE_TARGET, tokenId, env.MECHEL_LOG_LEVEL == 'DEBUG', infobaseCredentialId)
                         oneScript('Создать заявку на восстановление ночной базы', env.MECHEL_RESTORE_SCRIPT, 'create')
                     } else {
                         info('Используется заявка исходной сборки.')

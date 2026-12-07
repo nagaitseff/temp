@@ -20,7 +20,8 @@ class RulesAuditTests(unittest.TestCase):
         return result
 
     def test_all_builtins_load_even_if_currently_disabled(self):
-        (self.f.repo / 'src').mkdir()
+        # Keep the selection nonempty so the CLI actually loads every rule.
+        self.f.put('cf/Template.xml', '<Template/>')
         rules = [p.stem for p in (scope.ROOT/'src/СценарииОбработки').glob('*.os') if p.stem != 'ШаблонСценария']
         self.assertEqual(len(rules), 26)
         self.run_rules(rules)

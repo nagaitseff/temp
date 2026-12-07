@@ -52,6 +52,10 @@ pipeline {
         booleanParam(name: 'UPDATE_DRAFT', defaultValue: true, description: 'Разрешить дальнейшее обновление драфт-баз.')
         booleanParam(name: 'DRAFT_FIRST_MAINTENANCE', defaultValue: false, description: 'Выполнить fm_draft.epf из api/plugins в каждой драфт-базе при ее обновлении.')
         booleanParam(name: 'ENABLE_LOG', defaultValue: false, description: 'Подробный журнал Mechel уровня DEBUG.')
+        credentials(name: 'INFOBASE_CREDENTIALS',
+            credentialType: 'com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl',
+            defaultValue: '', required: false,
+            description: 'Необязательно. Учетная запись управления ИБ для оркестратора, если она не настроена на сервере. При восстановлении используйте учетную запись, пароль которой не меняется заявкой.')
         credentials(name: 'TOKEN', credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
             defaultValue: 'erp-restore-api-token', required: true, description: 'Токен оркестратора.')
         credentials(name: 'ENTERPRISE_PASSWORD', credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
@@ -185,7 +189,8 @@ git config --local core.longpaths true
             steps { script {
                 mechelCi.checkpoint('restore') {
                     dir(env.MECHEL_RUN_DIR) {
-                        mechelCi.restoreNightly(settings.nightly.restoreSource, params.TOKEN, params.ENTERPRISE_PASSWORD)
+                        mechelCi.restoreNightly(settings.nightly.restoreSource, params.TOKEN, params.ENTERPRISE_PASSWORD,
+                            params.INFOBASE_CREDENTIALS)
                     }
                 }
             } }
@@ -194,7 +199,7 @@ git config --local core.longpaths true
             when { expression { !mechelCi.checkpointDone('ready-to-unlock') && (env.MECHEL_PREPARE_NIGHTLY == 'true' || params.RESTORE_COPY) } }
             steps { script {
                 withEnv(["MECHEL_REQUIRE_OWN_LOCK=${mechelCi.checkpointDone('locked')}"]) {
-                    mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.ENABLE_LOG)
+                    mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.ENABLE_LOG, params.INFOBASE_CREDENTIALS)
                 }
                 mechelCi.checkpoint('locked') {}
             } }
@@ -337,7 +342,7 @@ git config --local core.longpaths true
             steps { script {
                 mechelCi.checkpoint('ready-to-unlock') {}
                 if (mechelCi.checkpointDone('locked')) {
-                    mechelCi.lock('unlock-with-jobs', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.ENABLE_LOG)
+                    mechelCi.lock('unlock-with-jobs', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.ENABLE_LOG, params.INFOBASE_CREDENTIALS)
                 }
                 mechelCi.checkpoint('complete') {}
             } }

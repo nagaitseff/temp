@@ -32,9 +32,10 @@ GET_CASES = {
     "Objects1C/GetSessions": ({"cluster": CLUSTER}, []),
     "Objects1C/GetInfobaseUsers": ({"infobase": BASE, "get_id": "1", "only_ad": "0"}, [{"name": "Иван"}]),
     "Objects1C/GetInfobaseBlock": ({"infobase": BASE, "token": TOKEN}, {"SessionsLockEnabled": False}),
+    "Objects1C/GetBDSize": ({"dbms": "test-sql", "token": TOKEN}, {"volume": "C:"}),
     "Objects1C/GetInfobaseMaintenance": ({"infobase": BASE, "token": TOKEN}, {"MaintenanceDisabled": False}),
     "audit/AIR": ({"full": "1", "infobase": BASE}, ""),
-    "audit/VIR": ({"groupmarker": "2", "infobase": BASE}, ""),
+    "audit/VIR": ({"infobase": BASE}, ""),
     "loading1c/status": ({"guid": GUID, "token": TOKEN}, None),
     "run1c/generate": ({"infobase": BASE, "appname": "test-app", "user": "Аналитик",
                        "comment": COMMENT, "token": TOKEN}, LAUNCH_TOKEN),
@@ -56,6 +57,7 @@ POST_CASES = {
     "Objects1C/KillAllSessionsAndConnections": ({"infobase": BASE, "timeout": 12.5, "comment": COMMENT}, True),
     "Objects1C/CacheReset": ({"infobase": BASE, "comment": COMMENT}, ""),
     "Objects1C/Delete": ({"infobase": BASE, "comment": COMMENT}, True),
+    "Objects1C/EditDescription": ({"infobase": BASE, "description": "Тестовая база", "comment": COMMENT}, "updated"),
     "loading1c/new": ({
         "sourceinfobase": "SOURCE", "targetinfobase": "TARGET", "test": 1,
         "makecopy": True, "user": "Аналитик", "osname": r"DOMAIN\analyst",
@@ -68,6 +70,7 @@ UNLOCK = {"infobase": BASE, "SessionsLockEnabled": False, "LockScheduledJobs": F
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--oscript", default="oscript")
+    parser.add_argument("--library-root", type=Path, help="System packages when testing a portable OneScript")
     args = parser.parse_args()
     errors: list[str] = []
     calls: Counter[tuple[str, str]] = Counter()
@@ -122,6 +125,12 @@ def main() -> int:
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            if route == "Objects1C/GetInfobaseBlock" and actual.get("infobase") == ["HTTP_DENIED"]:
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Negotiate, NTLM, Basic realm="hidden-test-realm"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             assert actual == {key: [value] for key, value in expected.items()}, "GET parameters"
             if route == "loading1c/status":
                 self.respond(next(states), code="00.00")
@@ -153,7 +162,10 @@ def main() -> int:
         installed_library = str(library.resolve())
         installed_script = agent / "api" / "ПроверитьАПИ.os"
         installed_script.parent.mkdir()
-        (installed_script.parent / "oscript.cfg").write_text(f"lib.additional = {library.parent}\n", encoding="utf-8")
+        system_config = f"lib.system = {args.library_root.resolve()}\n" if args.library_root else ""
+        (installed_script.parent / "oscript.cfg").write_text(
+            system_config + f"lib.additional = {library.parent}\n", encoding="utf-8"
+        )
         shutil.copy2(examples / "НаАгенте" / installed_script.name, installed_script)
 
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
@@ -180,14 +192,14 @@ def main() -> int:
 
     results = (transport, *smoke_runs)
     output = "".join(result.stdout + result.stderr for result in results)
-    for secret in (TOKEN, PERMISSION_CODE, LAUNCH_TOKEN):
+    for secret in (TOKEN, PERMISSION_CODE, LAUNCH_TOKEN, "hidden-test-realm"):
         if secret in output or quote(secret, safe="").lower() in output.lower():
             print("FAIL: test secret leaked to the console")
             return 1
     print(output, end="")
     expected_calls = Counter({("GET", route): 1 for route in GET_CASES})
     expected_calls.update({("POST", route): 1 for route in POST_CASES})
-    expected_calls.update({("GET", "Objects1C/GetAgents"): 2, ("GET", "Objects1C/GetInfobaseBlock"): 3,
+    expected_calls.update({("GET", "Objects1C/GetAgents"): 2, ("GET", "Objects1C/GetInfobaseBlock"): 4,
                            ("GET", "loading1c/status"): 2, ("POST", "Objects1C/SetInfobaseBlock"): 1})
     if (len(smoke_runs) != 2 or any(result.returncode for result in results) or errors or calls != expected_calls
             or any("Чтение параметров блокировки выполнено" not in result.stdout for result in smoke_runs)

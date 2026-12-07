@@ -1,6 +1,9 @@
 {
   "artifactsRoot": "\\\\ukm-sapp108\\artifacts\\origin",
   "platformVersion": "8.3.27.2342",
+  "orchestrator": {
+    "url": "https://ukm-web/ad/IT/IT_TechAdmin/hs/"
+  },
   "runtime": {
     "oneScriptRoot": "C:\\OneScript_2",
     "platformRoot": "C:\\Program Files\\1cv8"

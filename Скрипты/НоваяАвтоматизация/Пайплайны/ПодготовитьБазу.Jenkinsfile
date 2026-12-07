@@ -23,7 +23,9 @@ def runRestoreScript(String action, String title) {
 
 def runLockScript(String action, String title) {
     withCredentials([string(credentialsId: params.TOKEN, variable: 'MECHEL_API_TOKEN')]) {
-        mechelCi.oneScript(title, env.MECHEL_LOCK_SCRIPT, action)
+        mechelCi.withInfobaseCredentials(params.INFOBASE_CREDENTIALS) {
+            mechelCi.oneScript(title, env.MECHEL_LOCK_SCRIPT, action)
+        }
     }
 }
 
@@ -198,6 +200,10 @@ pipeline {
                      description: 'Включите для диагностики сборки и запуска 1С, чтобы видеть подробные сообщения Mechel уровня DEBUG. Для обычного прогона достаточно INFO.')
         string(name: 'EMAIL_TO', defaultValue: '',
                description: 'Электронный адрес для оповещений об успехе или ошибке. Укажите один или несколько адресов через запятую, например dev@example.org, qa@example.org. Пустое поле отключает рассылку.')
+        credentials(name: 'INFOBASE_CREDENTIALS',
+            credentialType: 'com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl',
+            defaultValue: '', required: false,
+            description: 'Необязательно. Учетная запись управления ИБ для оркестратора, если она не настроена на сервере. При восстановлении используйте учетную запись, пароль которой не меняется заявкой.')
         credentials(
             name: 'TOKEN',
             credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
