@@ -10,7 +10,7 @@ def debug(String message) {
 
 def oneScript(String title, String scriptPath, String action = '', boolean captureOutput = false) {
     if (!env.OSCRIPT_PATH || !fileExists(env.OSCRIPT_PATH)) {
-        error('На агенте не найден OneScript. Проверьте OSCRIPT_PATH.')
+        error("На агенте ${env.NODE_NAME} не найден OneScript по пути ${env.OSCRIPT_PATH ?: '(путь не задан)'}. Проверьте runtime.oneScriptRoot и runtime.executable в erp-automation.json.")
     }
     if (!scriptPath || !fileExists(scriptPath)) {
         error("На агенте не найден скрипт ${scriptPath ?: '(путь не задан)'}.")
@@ -24,34 +24,77 @@ def oneScript(String title, String scriptPath, String action = '', boolean captu
     if (env.MECHEL_SETTINGS_SNAPSHOT) {
         launchEnvironment.add("MECHEL_SETTINGS_FILE=${env.MECHEL_SETTINGS_SNAPSHOT}")
     }
-    return withEnv(launchEnvironment) {
-        bat label: title, encoding: 'UTF-8', returnStdout: captureOutput, script: '''@echo off
+    debug("${title}. Скрипт ${scriptPath}. Команда ${action ?: '(без аргументов)'}.")
+    def command = '''@echo off
 chcp 65001 >nul
 "%OSCRIPT_PATH%" -encoding=utf-8 "%MECHEL_RUN_SCRIPT%" %MECHEL_STEP_ACTION%
 '''
+    return withEnv(launchEnvironment) {
+        if (captureOutput) {
+            return bat(label: title, encoding: 'UTF-8', returnStdout: true, script: command)
+        }
+        def exitCode = bat(label: title, encoding: 'UTF-8', returnStatus: true, script: command)
+        if (exitCode != 0) {
+            error("${title}. OneScript завершился с кодом ${exitCode}. Причина указана в сообщениях скрипта выше.")
+        }
+        return null
     }
 }
 
-def withInfobaseCredentials(String credentialId, Closure operation) {
-    if (credentialId) {
-        return withCredentials([usernamePassword(credentialsId: credentialId, usernameVariable: 'MECHEL_INFOBASE_USER',
-            passwordVariable: 'MECHEL_INFOBASE_PASSWORD')]) { operation() }
+def lock(String action, String target, String credentialId, boolean detailed) {
+    def title = [
+        'check-free': 'Проверить блокировку перед восстановлением',
+        lock: 'Запретить вход новых сеансов',
+        'lock-and-kick': 'Заблокировать базу и завершить действующие сеансы',
+        unlock: 'Разрешить вход новых сеансов',
+        'unlock-with-jobs': 'Разрешить вход и регламентные задания'
+    ][action]
+    if (!title) {
+        error('Неизвестное действие с блокировкой базы.')
     }
-    return operation()
-}
-
-def lock(String action, String target, String credentialId, boolean detailed, String infobaseCredentialId = '') {
+    def locking = action in ['lock', 'lock-and-kick']
+    def unlocking = action in ['unlock', 'unlock-with-jobs']
     withEnv(["MECHEL_RESTORE_TARGET=${target}", "MECHEL_LOG_LEVEL=${detailed ? 'DEBUG' : 'INFO'}"]) {
         withCredentials([string(credentialsId: credentialId, variable: 'MECHEL_API_TOKEN')]) {
-            if (action == 'lock-and-kick') {
-                // Запрос мог применить блокировку до ошибки завершения сеансов.
+            if (locking || unlocking) {
                 env.MECHEL_LOCK_TARGET = target
+                env.MECHEL_LOCK_OUTCOME = locking ? 'acquiring' : 'releasing'
             }
-            withInfobaseCredentials(infobaseCredentialId) {
-                oneScript("Блокировка базы через оркестратор (${action})", env.MECHEL_LOCK_SCRIPT, action)
+            oneScript(title, env.MECHEL_LOCK_SCRIPT, action)
+            if (locking) {
+                env.MECHEL_LOCK_OUTCOME = 'held'
             }
-            if (action in ['unlock', 'unlock-with-jobs']) {
+            if (unlocking) {
                 env.MECHEL_LOCK_TARGET = ''
+                env.MECHEL_LOCK_OUTCOME = 'released'
+            }
+        }
+    }
+}
+
+def reportLockState() {
+    if (env.MECHEL_LOCK_TARGET) {
+        def owner = env.MECHEL_LOCK_BUILD_NUMBER ?: env.BUILD_NUMBER
+        def status = [
+            held: 'Блокировка подтверждена и сохранена.',
+            acquiring: 'Установка блокировки не подтверждена. Она могла примениться до сбоя.',
+            releasing: 'Снятие блокировки не подтверждено.'
+        ][env.MECHEL_LOCK_OUTCOME] ?: 'Итог операции с блокировкой не подтвержден.'
+        info("${env.MECHEL_LOCK_TARGET}. ${status} Сверьте состояние в оркестраторе и владельца сборки #${owner}.")
+    }
+}
+
+def withClientCleanup(Closure operation, Closure cleanup) {
+    def completed = false
+    try {
+        operation()
+        completed = true
+    } finally {
+        if (completed) {
+            cleanup()
+        } else {
+            catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'После ошибки 1С также не удалось очистить файлы запуска') {
+                cleanup()
             }
         }
     }
@@ -59,21 +102,13 @@ def lock(String action, String target, String credentialId, boolean detailed, St
 
 def enterprise(String action, String title, String logFile, String credentialId) {
     withEnv(["MECHEL_ENTERPRISE_LOG=${pwd()}/${logFile}"]) {
-        def completed = false
-        try {
+        withClientCleanup({
             withCredentials([string(credentialsId: credentialId, variable: 'MECHEL_ENTERPRISE_PASSWORD')]) {
                 oneScript(title, env.MECHEL_ENTERPRISE_SCRIPT, action)
             }
-            completed = true
-        } finally {
-            if (completed) {
-                oneScript('Очистка файлов запуска 1С', env.MECHEL_ENTERPRISE_SCRIPT, 'cleanup')
-            } else {
-                catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'Ошибка очистки файлов запуска 1С') {
-                    oneScript('Очистка файлов запуска 1С', env.MECHEL_ENTERPRISE_SCRIPT, 'cleanup')
-                }
-            }
-        }
+        }, {
+            oneScript('Очистка файлов запуска 1С', env.MECHEL_ENTERPRISE_SCRIPT, 'cleanup')
+        })
     }
 }
 
@@ -279,23 +314,50 @@ def startBundleUse(String consumer, boolean completeSelection = true) {
     env.MECHEL_BUNDLE_COMPLETE_SELECTION = completeSelection.toString()
 }
 
-def restoreNightly(String source, String tokenId, String passwordId, String infobaseCredentialId = '') {
+def fetchNightlyFiles(String consumer, boolean completeSelection = true) {
+    def cached = checkpointDone('fetched') && selectedFiles().every { kind, fileName ->
+        fileExists("${env.MECHEL_RUN_DIR}/${fileName}")
+    }
+    if (cached) {
+        info("Используются локальные файлы исходной сборки из ${env.MECHEL_RUN_DIR}.")
+        catchError(buildResult: 'SUCCESS', catchInterruptions: false,
+                   message: 'Не удалось обновить отметку сетевого комплекта. Продолжаем с уже проверенными локальными файлами.') {
+            startBundleUse(consumer, completeSelection)
+        }
+        return
+    }
+    startBundleUse(consumer, completeSelection)
+    if (checkpointDone('fetched')) {
+        info('Часть локальных файлов отсутствует. Скачиваем комплект заново.')
+        writeFile file: "${env.MECHEL_RUN_DIR}/fetched.done", text: 'pending', encoding: 'UTF-8'
+    }
+    checkpoint('fetched') {
+        dir(env.MECHEL_RUN_DIR) {
+            oneScript('Скопировать выбранные файлы комплекта', env.MECHEL_PREPARE_SCRIPT, 'fetch')
+        }
+        checkSelectedFiles()
+    }
+}
+
+def restoreNightly(String source, String tokenId, String passwordId) {
     withEnv(["MECHEL_RESTORE_SOURCE=${source}", 'MECHEL_RESTORE_MAKE_COPY=false',
              'MECHEL_RESTORE_MODE=restore', 'MECHEL_RESTORE_GUID=', 'MECHEL_RESTORE_OSNAME=',
              'MECHEL_RESTORE_WAIT_MINUTES=120', 'MECHEL_RESTORE_GUID_FILE=restore-guid.txt']) {
         oneScript('Проверить адреса восстановления', env.MECHEL_RESTORE_SCRIPT, 'check')
-        withCredentials([string(credentialsId: tokenId, variable: 'MECHEL_API_TOKEN')]) {
-            withEnv(['MECHEL_RESTORE_USER=DataExchange']) {
-                withCredentials([string(credentialsId: passwordId, variable: 'MECHEL_ENTERPRISE_PASSWORD')]) {
-                    if (!fileExists('restore-guid.txt')) {
-                        lock('check-free', env.MECHEL_RESTORE_TARGET, tokenId, env.MECHEL_LOG_LEVEL == 'DEBUG', infobaseCredentialId)
-                        oneScript('Создать заявку на восстановление ночной базы', env.MECHEL_RESTORE_SCRIPT, 'create')
-                    } else {
-                        info('Используется заявка исходной сборки.')
-                    }
+        def newRequest = !fileExists('restore-guid.txt')
+        if (newRequest) {
+            lock('check-free', env.MECHEL_RESTORE_TARGET, tokenId, env.MECHEL_LOG_LEVEL == 'DEBUG')
+        }
+        withCredentials([string(credentialsId: tokenId, variable: 'MECHEL_API_TOKEN'),
+                         string(credentialsId: passwordId, variable: 'MECHEL_ENTERPRISE_PASSWORD')]) {
+            if (newRequest) {
+                withEnv(['MECHEL_RESTORE_USER=DataExchange']) {
+                    oneScript('Создать заявку на восстановление ночной базы', env.MECHEL_RESTORE_SCRIPT, 'create')
                 }
             }
             def guid = readFile(file: 'restore-guid.txt', encoding: 'UTF-8').trim()
+            info("Ожидание заявки ${guid}, до 120 мин.")
+            // Пароль остается доступен для маскирования ответов API, запрос статуса передает только GUID и токен.
             withEnv(["MECHEL_RESTORE_GUID=${guid}"]) {
                 oneScript('Дождаться восстановления ночной базы', env.MECHEL_RESTORE_SCRIPT, 'wait')
             }
@@ -397,10 +459,22 @@ def openCheckpoint(String prefix, String requestedBuild, Map plan) {
     def identity = [version: 1, job: env.JOB_NAME, node: env.NODE_NAME, workspace: pwd(), plan: plan]
     if (origin) {
         if (!fileExists("${directory}/plan.json")) {
-            error("Нет состояния сборки #${origin} в этом workspace. Выберите тот же агент и рабочий каталог.")
+            error("Нет состояния сборки #${origin} в ${pwd()}/${directory}. Сейчас агент ${env.NODE_NAME}. Выберите агент исходной сборки.")
         }
-        if (readJSON(file: "${directory}/plan.json", returnPojo: true) != identity) {
-            error('Параметры отличаются от исходной сборки. Повторите тот же сценарий на том же агенте.')
+        def saved = readJSON(file: "${directory}/plan.json", returnPojo: true)
+        if (!(saved instanceof Map) || saved.version != identity.version || saved.job != identity.job) {
+            error("Состояние #${origin} не относится к этой джобе или имеет неподдерживаемый формат.")
+        }
+        if (saved.node != identity.node || saved.workspace != identity.workspace) {
+            error("Для продолжения #${origin} выберите агент ${saved.node} и workspace ${saved.workspace}.")
+        }
+        if (saved.containsKey('orchestratorUrl') && saved.orchestratorUrl != env.MECHEL_API_URL) {
+            error('Адрес публикации оркестратора отличается от исходной сборки. Сверьте orchestrator.url перед продолжением.')
+        }
+        if (saved.plan != plan) {
+            def previousPlan = saved.plan instanceof Map ? saved.plan : [:]
+            def fields = (previousPlan.keySet() + plan.keySet()).unique().findAll { previousPlan[it] != plan[it] }
+            error("Параметры отличаются от исходной сборки #${origin}. Проверьте поля плана: ${fields.join(', ')}.")
         }
         def completed = "${directory}/complete.done"
         if (fileExists(completed) && readFile(file: completed, encoding: 'UTF-8') == 'ok') {
@@ -409,7 +483,7 @@ def openCheckpoint(String prefix, String requestedBuild, Map plan) {
         info("Продолжение сборки #${origin}. Состояние ${directory}.")
     } else {
         dir(directory) {
-            writeJSON file: 'plan.json', json: identity
+            writeJSON file: 'plan.json', json: identity + [orchestratorUrl: env.MECHEL_API_URL]
         }
     }
     env.MECHEL_LOCK_BUILD_NUMBER = origin ?: env.BUILD_NUMBER
@@ -536,9 +610,7 @@ def applyMechel(String credentialId, boolean resume = false) {
 }
 
 def finishNightly(String tokenId = '', boolean detailed = false, String unlockAction = '') {
-    if (env.MECHEL_LOCK_TARGET) {
-        info("При ошибке блокировка ${env.MECHEL_LOCK_TARGET} не снимается. Проверьте владельца #${env.MECHEL_LOCK_BUILD_NUMBER ?: env.BUILD_NUMBER}.")
-    }
+    reportLockState()
     if (env.MECHEL_RUN_DIR && fileExists(env.MECHEL_RUN_DIR)) {
         catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'Не удалось сохранить журналы') {
             archiveArtifacts artifacts: "${env.MECHEL_RUN_DIR}/*.log,${env.MECHEL_RUN_DIR}/restore-guid.txt,${env.MECHEL_RUN_DIR}/smoke-allure/**",

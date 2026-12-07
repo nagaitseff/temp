@@ -203,7 +203,8 @@ def verify_locks(run, scripts):
             assert token not in output and code not in output
             assert posts == ["SetInfobaseBlock", "KillAllSessionsAndConnections"]
             assert block["SessionStartPermissionCode"] == code
-            run(script, "unlock-with-jobs", context | {"BUILD_NUMBER": "43"})
+            foreign = run(script, "unlock-with-jobs", context | {"BUILD_NUMBER": "43"}, success=False)
+            assert "блокировка другой операции" in foreign
             assert len(posts) == 2
             run(script, "unlock", context)
             assert block["SessionsLockEnabled"].lower() == "false"
@@ -220,6 +221,7 @@ def verify_locks(run, scripts):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--oscript", default="oscript")
+    parser.add_argument("--library-root", type=Path, help="System packages when testing a portable OneScript")
     args = parser.parse_args()
     base = Path(__file__).resolve().parents[3]
     with tempfile.TemporaryDirectory(prefix="mechel-nightly-test-") as folder:
@@ -236,7 +238,8 @@ def main():
         shutil.copy2(base / "Скрипты" / "НочнаяСборкаERP" / "ПодготовитьФайлыОбновления.os", scripts)
         snapshot = agent / "settings snapshot"
         snapshot.mkdir()
-        (snapshot / "oscript.cfg").write_text(f"lib.additional = {packages}\n", encoding="utf-8")
+        system_config = f"lib.system = {args.library_root.resolve()}\n" if args.library_root else ""
+        (snapshot / "oscript.cfg").write_text(system_config + f"lib.additional = {packages}\n", encoding="utf-8")
         launcher = snapshot / "run.os"
         launcher.write_text('ЗагрузитьСценарий(ПолучитьПеременнуюСреды("MECHEL_ENTRY_SCRIPT"));\n', encoding="utf-8")
 

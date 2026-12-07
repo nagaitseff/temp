@@ -21,10 +21,6 @@ pipeline {
         booleanParam(name: 'START_UPDATE', defaultValue: true, description: 'После загрузки выполнить монопольное обновление.')
         booleanParam(name: 'NEED_FIRST_MAINTENCE', defaultValue: false, description: 'Создать пользователей Разработчик и Аналитик через fm_draft.epf из api/plugins.')
         booleanParam(name: 'ENABLE_LOG', defaultValue: false, description: 'Подробный журнал Mechel уровня DEBUG.')
-        credentials(name: 'INFOBASE_CREDENTIALS',
-            credentialType: 'com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl',
-            defaultValue: '', required: false,
-            description: 'Необязательно. Учетная запись управления ИБ для оркестратора, если она не настроена на сервере. При восстановлении используйте учетную запись, пароль которой не меняется заявкой.')
         credentials(name: 'TOKEN', credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
             defaultValue: 'erp-restore-api-token', required: true, description: 'Токен оркестратора.')
         credentials(name: 'ENTERPRISE_PASSWORD', credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
@@ -96,12 +92,8 @@ pipeline {
                     def build = env.MECHEL_ARTIFACT_SOURCE == 'branch' && env.MECHEL_BUILD_SELECTION != 'none'
                     mechelCi.planNightly(build)
                     if (env.MECHEL_ARTIFACT_ID) {
-                        mechelCi.startBundleUse(env.MECHEL_DRAFT_CONSUMER, env.MECHEL_BUILD_SELECTION == env.MECHEL_BUNDLE_EXPECTED_SELECTION)
-                        mechelCi.checkpoint('fetched') {
-                            dir(env.MECHEL_RUN_DIR) {
-                                mechelCi.oneScript('Скопировать выбранные файлы комплекта', env.MECHEL_PREPARE_SCRIPT, 'fetch')
-                            }
-                        }
+                        mechelCi.fetchNightlyFiles(env.MECHEL_DRAFT_CONSUMER,
+                            env.MECHEL_BUILD_SELECTION == env.MECHEL_BUNDLE_EXPECTED_SELECTION)
                     }
                     def checkBackup = params.NEED_BACKUP != false && !mechelCi.checkpointDone('backup')
                     dir(env.MECHEL_RUN_DIR) {
@@ -149,7 +141,7 @@ pipeline {
             when { expression { !mechelCi.checkpointDone('ready-to-unlock') } }
             steps { script {
                 withEnv(["MECHEL_REQUIRE_OWN_LOCK=${mechelCi.checkpointDone('locked')}"]) {
-                    mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG', params.INFOBASE_CREDENTIALS)
+                    mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
                 }
                 mechelCi.checkpoint('locked') {}
             } }
@@ -198,7 +190,7 @@ pipeline {
                 stage('Снятие блокировки базы') {
                     steps { script {
                         mechelCi.checkpoint('ready-to-unlock') {}
-                        mechelCi.lock('unlock-with-jobs', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG', params.INFOBASE_CREDENTIALS)
+                        mechelCi.lock('unlock-with-jobs', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
                         mechelCi.checkpoint('complete') {}
                     } }
                 }

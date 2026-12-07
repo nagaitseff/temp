@@ -93,13 +93,9 @@ pipeline {
 
 `oneScript(String title, String scriptPath, String action = '', boolean captureOutput = false)` проверяет наличие интерпретатора и файла на агенте, проверяет форму имени подкоманды и вызывает `bat` в UTF-8. Если создан снимок настроек, использует его запускатель и передает путь локального JSON. При `captureOutput=true` возвращает стандартный вывод. Используйте этот режим для короткого машинного ответа вроде JSON, затем проверьте его формат. Ненулевой код процесса останавливает шаг. Примеры — `mechelCi.oneScript('Проверить API', env.MECHEL_DIAGNOSTIC_SCRIPT)` при доступном токене и `def output = mechelCi.oneScript('Прочитать план', env.MECHEL_PREPARE_SCRIPT, 'plan', true)`.
 
-### withInfobaseCredentials
-
-`withInfobaseCredentials(String credentialId, Closure operation)` на время указанного блока передает необязательный Jenkins **Username with password** как `MECHEL_INFOBASE_USER` и `MECHEL_INFOBASE_PASSWORD`. При пустом ID запускает блок без связывания секрета. Пример — `mechelCi.withInfobaseCredentials(params.INFOBASE_CREDENTIALS) { mechelCi.oneScript('Проверить API', env.MECHEL_DIAGNOSTIC_SCRIPT) }`.
-
 ### lock
 
-`lock(String action, String target, String credentialId, boolean detailed, String infobaseCredentialId = '')` передает адресу базы токен оркестратора через Credentials Binding и вызывает `БлокировкаИБ.os`. Для ночной линии применяется `lock-and-kick`. Скрипт ставит блокировку начала сеансов и регламентных заданий, подтверждает владельца и завершает активные соединения. Библиотека помечает цель перед вызовом, поскольку ошибка завершения соединений возможна после установки блокировки. `unlock` снимает блокировку начала сеансов, `unlock-with-jobs` также разрешает регламентные задания. Скрипт проверяет владельца. Команда `check-free` проверяет, что перед восстановлением на цели нет блокировки. `lock` оставляет регламентные задания и действующие сеансы в их текущем состоянии. По умолчанию срок новой блокировки установлен до конца 2099 года. При продолжении `MECHEL_LOCK_BUILD_NUMBER` задает владельца из исходной сборки.
+`lock(String action, String target, String credentialId, boolean detailed)` передает адресу базы токен оркестратора через Credentials Binding и вызывает `БлокировкаИБ.os`. Для ночной линии применяется `lock-and-kick`. Скрипт ставит блокировку начала сеансов и регламентных заданий, подтверждает владельца и завершает активные соединения. Библиотека помечает цель перед вызовом, поскольку ошибка завершения соединений возможна после установки блокировки. `unlock` снимает блокировку начала сеансов, `unlock-with-jobs` также разрешает регламентные задания. Скрипт проверяет владельца. Команда `check-free` проверяет, что перед восстановлением на цели нет блокировки. `lock` оставляет регламентные задания и действующие сеансы в их текущем состоянии. По умолчанию срок новой блокировки установлен до конца 2099 года. При продолжении `MECHEL_LOCK_BUILD_NUMBER` задает владельца из исходной сборки.
 
 В ночной линии после `planNightly` вызов выглядит как `mechelCi.lock('lock-and-kick', target, params.TOKEN, params.ENABLE_LOG)`. Завершение делегируется `finishNightly` с командой, принятой для этой базы.
 
@@ -118,13 +114,21 @@ pipeline {
 
 Для проверки файлов расширений до изменения базы также используются команды `check-extension-file` и `check-yaxunit-file` напрямую через `oneScript`. [Скрипт запуска 1С](../../Скрипты/ПодготовкаИБ/ЗапуститьОбработкуИБ.os)
 
+### withClientCleanup
+
+`withClientCleanup(Closure operation, Closure cleanup)` выполняет операцию и очистку файлов запуска. При двух ошибках первая остается причиной остановки, вторая видна в журнале. Если операция прошла, а очистка завершилась ошибкой, этап останавливается. Пример — `mechelCi.withClientCleanup({ runClient() }, { cleanFiles() })`.
+
+### reportLockState
+
+`reportLockState()` сообщает состояние последней операции с блокировкой при завершении джобы. В журнале различаются подтвержденная блокировка, неподтвержденная установка и неподтвержденное снятие. Вызывайте из `post.cleanup`. Пример — `mechelCi.reportLockState()`.
+
 ### archiveDraft
 
 `archiveDraft(String action, String credentialId)` запускает `АрхивироватьДрафт.os` с секретом типа Username with password. `check` проверяет настройки, путь к `sqlcmd.exe` и наличие реквизитов. `backup` создает `.bak` и выполняет `RESTORE VERIFYONLY`. Пароль передается через `SQLCMDPASSWORD`. Вызывайте `backup` после успешной блокировки и до операций, меняющих базу. Пример — `mechelCi.archiveDraft('backup', params.SQL_BACKUP_CREDENTIALS)` внутри `dir(env.MECHEL_RUN_DIR)`. При ошибке команда останавливает этап. [Как настроить SQL-копию](../НочнаяСборкаERP/README.md#архивирование-драфтов)
 
 ### restoreNightly
 
-`restoreNightly(String source, String tokenId, String passwordId, String infobaseCredentialId = '')` проверяет адреса, создает заявку с текущей целью, записывает ее GUID в `restore-guid.txt` и ждет результат до 120 минут. Пятый аргумент `lock` и четвертый аргумент `restoreNightly` принимают ID учетной записи управления ИБ, которую используют для операций блокировки и проверки свободного приемника. Для создания заявки пароль `DataExchange` передается отдельно от токена. Опрашивающая команда использует токен и сохраненный GUID. Пример — `mechelCi.restoreNightly(settings.nightly.restoreSource, params.TOKEN, params.ENTERPRISE_PASSWORD)` в рабочем каталоге сборки. При обрыве после принятия заявки проверяйте ее по GUID, прежде чем создавать новую.
+`restoreNightly(String source, String tokenId, String passwordId)` проверяет адреса, создает заявку с текущей целью, записывает ее GUID в `restore-guid.txt` и ждет результат до 120 минут. Для создания заявки пароль `DataExchange` передается отдельно от токена. Опрашивающая команда использует токен и сохраненный GUID. Пример — `mechelCi.restoreNightly(settings.nightly.restoreSource, params.TOKEN, params.ENTERPRISE_PASSWORD)` в рабочем каталоге сборки. При обрыве после принятия заявки проверяйте ее по GUID, прежде чем создавать новую.
 
 ### applyMechel
 
@@ -187,6 +191,10 @@ pipeline {
 ### startBundleUse
 
 `startBundleUse(String consumer, boolean completeSelection = true)` помечает участие в использовании комплекта через `bundle-status`. Вызывайте после чтения манифеста, до скачивания. Для 02 потребитель `mt`, для 04 — ID драфта из настроек. Если вручную выбрана часть файлов, передайте `false`. Такой запуск не подтверждает полное применение комплекта. Пример — `mechelCi.startBundleUse(draft.id, selected == bundle.selection)`. Итоговую отметку записывает `finishNightly`.
+
+### fetchNightlyFiles
+
+`fetchNightlyFiles(String consumer, boolean completeSelection = true)` сохраняет локальную копию выбранных файлов и отметку после успешной проверки копирования. При продолжении с готовыми файлами сбой записи сетевой отметки оставляет предупреждение, сборка использует локальную копию. Если файл удален, джоба пытается снова скачать тот же комплект. Пример — `mechelCi.fetchNightlyFiles('mt')`.
 
 ### readNightlyManifest
 

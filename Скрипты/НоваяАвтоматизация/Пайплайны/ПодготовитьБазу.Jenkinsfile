@@ -11,20 +11,13 @@ def runRestoreScript(String action, String title) {
             run()
         } else {
             def bindings = [string(credentialsId: params.TOKEN, variable: 'MECHEL_API_TOKEN')]
-            if (env.MECHEL_RESTORE_MODE == 'restore' && (action == 'create' || action == 'wait')) {
+            // При опросе секрет нужен только для маскирования возможного текста ошибки API.
+            if (action == 'create' || (action == 'wait' && params.ENTERPRISE_PASSWORD)) {
                 bindings.add(string(credentialsId: params.ENTERPRISE_PASSWORD, variable: 'MECHEL_ENTERPRISE_PASSWORD'))
             }
             withCredentials(bindings) {
                 run()
             }
-        }
-    }
-}
-
-def runLockScript(String action, String title) {
-    withCredentials([string(credentialsId: params.TOKEN, variable: 'MECHEL_API_TOKEN')]) {
-        mechelCi.withInfobaseCredentials(params.INFOBASE_CREDENTIALS) {
-            mechelCi.oneScript(title, env.MECHEL_LOCK_SCRIPT, action)
         }
     }
 }
@@ -86,11 +79,11 @@ def runEnterpriseScript(String action, String title, String logFile = 'fm-releas
 }
 
 def runClientStep(String action, String title, String logFile) {
-    try {
+    mechelCi.withClientCleanup({
         runEnterpriseScript(action, title, logFile)
-    } finally {
+    }, {
         runEnterpriseScript('cleanup', 'Удаление временных файлов запуска 1С', logFile)
-    }
+    })
 }
 
 def sendBuildNotification() {
@@ -200,10 +193,6 @@ pipeline {
                      description: 'Включите для диагностики сборки и запуска 1С, чтобы видеть подробные сообщения Mechel уровня DEBUG. Для обычного прогона достаточно INFO.')
         string(name: 'EMAIL_TO', defaultValue: '',
                description: 'Электронный адрес для оповещений об успехе или ошибке. Укажите один или несколько адресов через запятую, например dev@example.org, qa@example.org. Пустое поле отключает рассылку.')
-        credentials(name: 'INFOBASE_CREDENTIALS',
-            credentialType: 'com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl',
-            defaultValue: '', required: false,
-            description: 'Необязательно. Учетная запись управления ИБ для оркестратора, если она не настроена на сервере. При восстановлении используйте учетную запись, пароль которой не меняется заявкой.')
         credentials(
             name: 'TOKEN',
             credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
@@ -258,10 +247,14 @@ pipeline {
                     env.MECHEL_RESTORE_WAIT_MINUTES = waitMinutes ?: ''
                     env.MECHEL_RESTORE_GUID = guid
                     if (mode == 'wait') {
+                        if (params.RESUME_BUILD?.trim()) {
+                            error('Для опроса заявки заполните RESTORE_GUID и оставьте RESUME_BUILD пустым. Для продолжения сборки выберите prepare.')
+                        }
                         if (!(guid ==~ /(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/)) {
                             error('В режиме wait укажите GUID существующей заявки в RESTORE_GUID.')
                         }
                         currentBuild.description = "Опрос заявки ${guid}"
+                        mechelCi.info("Режим wait. Проверяем заявку ${guid}, ожидание до ${waitMinutes} мин.")
                         return
                     }
                     if (mode != 'prepare' || guid) {
@@ -274,6 +267,10 @@ pipeline {
                     def installExtra = params.INSTALL_EXTRA_EXTENSION == true
                     def update = params.RUN_MONOPOLY_UPDATE != false
                     def build = installCF || installMechel
+                    def createUsers = params.CREATE_USERS != false
+                    if (!restoreCopy && !build && !createUsers && !setupToolkit && !installExtra && !update) {
+                        error('Выберите хотя бы одно действие для базы. Для проверки доступа запустите отдельную джобу проверки API.')
+                    }
                     def target = mechelCi.baseAddress(normalizeInfobaseAddress(params.TARGET_INFOBASE, 'TARGET_INFOBASE'), 'TARGET_INFOBASE')
                     def branch = params.BRANCH_NAME?.trim() ?: 'develop'
                     def enterpriseUser = params.ENTERPRISE_USER?.trim()
@@ -314,6 +311,11 @@ pipeline {
                     env.MECHEL_ERP_BRANCH = branch
                     env.MECHEL_BUILD_SELECTION = build ? mechelCi.fileSelection(installCF, installMechel) : ''
                     currentBuild.description = "Подготовка ${target}"
+                    def actions = [restoreCopy ? 'восстановление копии' : '', createUsers ? 'создание пользователей' : '',
+                        installCF ? 'сборка и установка CF' : '', installMechel ? 'сборка и установка Mechel' : '',
+                        setupToolkit ? 'настройка Toolkit' : '', installExtra ? 'установка дополнительного расширения' : '',
+                        update ? 'монопольное обновление' : ''].findAll { it }
+                    mechelCi.info("Приемник ${target}. Запланировано: ${actions.join(', ')}.")
                     if (restoreCopy) {
                         def preset = params.SOURCE_INFOBASE_PRESET?.trim()
                         def usePreset = preset && preset != 'Ввести вручную'
@@ -357,7 +359,7 @@ pipeline {
             steps {
                 script {
                     if (!fileExists(env.MECHEL_RESTORE_GUID_FILE)) {
-                        runLockScript('check-free', 'Проверить, свободен ли приемник для восстановления')
+                        mechelCi.lock('check-free', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.VERBOSE_LOG == true)
                         runRestoreScript('create', 'Отправить заявку в оркестратор')
                     } else {
                         mechelCi.info('Заявка уже создана исходной сборкой.')
@@ -392,8 +394,7 @@ pipeline {
             steps {
                 script {
                     withEnv(["MECHEL_REQUIRE_OWN_LOCK=${mechelCi.checkpointDone('locked')}"]) {
-                        env.MECHEL_SESSION_LOCK_ATTEMPTED = '1'
-                        runLockScript('lock', 'Запретить новые сеансы')
+                        mechelCi.lock('lock', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.VERBOSE_LOG == true)
                     }
                     mechelCi.checkpoint('locked') {}
                 }
@@ -455,17 +456,12 @@ pipeline {
                     }
                     steps {
                         script {
-                            mechelCi.checkpoint('users') { runEnterpriseScript('run', 'Выполнить fm_release.epf в 1С:Предприятии') }
+                            mechelCi.checkpoint('users') { runClientStep('run', 'Выполнить fm_release.epf в 1С:Предприятии', 'fm-release.log') }
                         }
                     }
                     post {
                         unsuccessful {
                             echo 'Проверьте лог выполнения обработки fm-release.log.'
-                        }
-                        cleanup {
-                            script {
-                                runEnterpriseScript('cleanup', 'Удалить временную копию EPF и файлы запуска')
-                            }
                         }
                     }
                 }
@@ -545,8 +541,7 @@ pipeline {
             steps {
                 script {
                     mechelCi.checkpoint('ready-to-unlock') {}
-                    runLockScript('unlock', 'Снять блокировку после успешной подготовки')
-                    env.MECHEL_SESSION_LOCK_ATTEMPTED = '0'
+                    mechelCi.lock('unlock', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.VERBOSE_LOG == true)
                     mechelCi.checkpoint('complete') {}
                 }
             }
@@ -576,9 +571,7 @@ pipeline {
                     } else if (env.MECHEL_RUN_DIR) {
                         echo "Для продолжения укажите RESUME_BUILD=${env.MECHEL_LOCK_BUILD_NUMBER} на том же агенте."
                     }
-                    if (env.MECHEL_SESSION_LOCK_ATTEMPTED == '1') {
-                        echo "Блокировка оставлена. Проверьте владельца #${env.MECHEL_LOCK_BUILD_NUMBER} на ${env.MECHEL_RESTORE_TARGET}."
-                    }
+                    mechelCi.reportLockState()
                 }
                 sendBuildNotification()
                 mechelCi.removeSettingsSnapshot()
