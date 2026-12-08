@@ -24,6 +24,42 @@ exit /b %ERRORLEVEL%
     }
 }
 
+def checkPublicationWithWinHttp() {
+    mechelCi.info('WinHTTP: GET Objects1C/GetAgents с SetAutoLogonPolicy(0) под учетной записью агента.')
+    dir(env.MECHEL_SETTINGS_DIR) {
+        writeFile file: 'winhttp-check.vbs', encoding: 'US-ASCII', text: '''Option Explicit
+Dim url, request, contentType
+url = WScript.Arguments(0)
+If LCase(Left(url, 8)) <> "https://" Then
+    WScript.StdErr.WriteLine "WinHTTP requires HTTPS."
+    WScript.Quit 1
+End If
+
+Set request = CreateObject("WinHttp.WinHttpRequest.5.1")
+request.Open "GET", url, False
+request.SetTimeouts 5000, 5000, 5000, 10000
+request.Option(4) = 0
+request.Option(6) = False
+request.SetAutoLogonPolicy 0
+request.SetRequestHeader "Accept", "application/json"
+request.Send
+
+WScript.Echo "WinHTTP: HTTP " & request.Status
+If request.Status <> 200 Then WScript.Quit 1
+contentType = request.GetResponseHeader("Content-Type")
+WScript.Echo "WinHTTP: Content-Type " & contentType
+If InStr(1, contentType, "application/json", vbTextCompare) = 0 Then
+    WScript.StdErr.WriteLine "WinHTTP expected a JSON response from GetAgents."
+    WScript.Quit 1
+End If
+'''
+        bat label: 'Проверить публикацию через WinHTTP', encoding: 'UTF-8', script: '''@echo off
+"%SystemRoot%\\System32\\cscript.exe" //NoLogo "winhttp-check.vbs" "%MECHEL_API_URL%Objects1C/GetAgents"
+exit /b %ERRORLEVEL%
+'''
+    }
+}
+
 pipeline {
     agent none
 
@@ -31,8 +67,8 @@ pipeline {
 
     parameters {
         string(name: 'LABEL', defaultValue: 'erp_nightly', description: 'Windows-агент Jenkins')
-        choice(name: 'CHECK_SCOPE', choices: ['base', 'publication', 'compare'],
-               description: 'base — список агентов и блокировка ИБ. publication — доступ к публикации через OneScript. compare — сравнение OneScript и curl.exe на одном агенте. База и токен нужны только для base.')
+        choice(name: 'CHECK_SCOPE', choices: ['base', 'publication', 'compare', 'winhttp'],
+               description: 'base — список агентов и блокировка ИБ. publication — доступ через OneScript. compare — сравнение OneScript и curl.exe. winhttp — запрос через WinHTTP. База и токен нужны только для base.')
         string(name: 'MECHEL_TEST_INFOBASE', defaultValue: '', description: 'Имя тестовой ИБ или СЕРВЕР:ПОРТ|ИмяИБ')
         credentials(
             name: 'TOKEN',
@@ -69,6 +105,8 @@ pipeline {
                     def checks = checkBase ? 'доступ к публикации и чтение блокировки' : 'доступ к публикации'
                     if (compareClients) {
                         checks = 'доступ к публикации через curl.exe и OneScript'
+                    } else if (scope == 'winhttp') {
+                        checks = 'доступ к публикации через WinHTTP'
                     }
                     currentBuild.description = checkBase ? "${scope}. ${testBase}" : scope
                     mechelCi.info("Агент ${env.NODE_NAME}. CHECK_SCOPE=${scope}. Проверяем ${checks}.")
@@ -76,6 +114,13 @@ pipeline {
                     mechelCi.info('Загружаем общие настройки ERP. Общий лимит 2 минуты.')
                     timeout(time: 2, unit: 'MINUTES') {
                         mechelCi.loadSettings()
+                    }
+                    if (scope == 'winhttp') {
+                        timeout(time: 1, unit: 'MINUTES') {
+                            checkPublicationWithWinHttp()
+                        }
+                        mechelCi.info('WinHTTP получил HTTP 200 с типом ответа JSON.')
+                        return
                     }
                     if (compareClients) {
                         timeout(time: 1, unit: 'MINUTES') {
