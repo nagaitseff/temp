@@ -8,15 +8,18 @@ def comparePublicationWithCurl() {
     }
 
     mechelCi.info("Клиент ${curlPath}. GET Objects1C/GetAgents через Windows Negotiate. Таймаут запроса 20 секунд.")
+    mechelCi.info('curl использует хранилище сертификатов Windows для проверки HTTPS.')
     def curlStatus = withEnv(["MECHEL_COMPARE_CURL=${curlPath}"]) {
         bat(label: 'Проверить публикацию через curl.exe', returnStatus: true, encoding: 'UTF-8', script: '''@echo off
 "%MECHEL_COMPARE_CURL%" --disable --version
 if errorlevel 1 exit /b %ERRORLEVEL%
-"%MECHEL_COMPARE_CURL%" --disable --proto "=https" --silent --show-error --connect-timeout 8 --max-time 20 --negotiate --user ":" --header "Accept: application/json" --output NUL --write-out "curl.exe: HTTP %%{http_code}, Content-Type %%{content_type}\\n" "%MECHEL_API_URL%Objects1C/GetAgents"
+"%MECHEL_COMPARE_CURL%" --disable --proto "=https" --ca-native --silent --show-error --connect-timeout 8 --max-time 20 --negotiate --user ":" --header "Accept: application/json" --output NUL --write-out "curl.exe: HTTP %%{http_code}, Content-Type %%{content_type}\\n" "%MECHEL_API_URL%Objects1C/GetAgents"
 exit /b %ERRORLEVEL%
 ''')
     }
-    if (curlStatus != 0) {
+    if (curlStatus == 60) {
+        echo 'WARN: curl.exe не подтвердил сертификат HTTPS (код 60). Проверьте цепочку сертификатов публикации и доверие к корпоративному УЦ на агенте. Продолжаем проверку в OneScript.'
+    } else if (curlStatus != 0) {
         echo "WARN: curl.exe завершился с кодом ${curlStatus}. Проверьте сообщение curl выше. Продолжаем проверку в OneScript."
     }
 }
