@@ -24,39 +24,91 @@ exit /b %ERRORLEVEL%
     }
 }
 
-def checkPublicationWithWinHttp() {
-    mechelCi.info('WinHTTP: GET Objects1C/GetAgents с SetAutoLogonPolicy(0) под учетной записью агента.')
+def checkPublicationWithWinHttp(String scope) {
+    def checkBlock = scope == 'winhttp-base'
+    def method = checkBlock ? 'GetInfobaseBlock' : 'GetAgents'
+    def policy = scope == 'winhttp-default' ? 'политика Windows по умолчанию' : 'SetAutoLogonPolicy(0)'
+    mechelCi.info("WinHTTP: GET Objects1C/${method}, ${policy}.")
     dir(env.MECHEL_SETTINGS_DIR) {
+        def responsePath = mechelCi.joinPath(pwd().replace('/', '\\'), 'winhttp-response.json')
         writeFile file: 'winhttp-check.vbs', encoding: 'US-ASCII', text: '''Option Explicit
-Dim url, request, contentType
-url = WScript.Arguments(0)
-If LCase(Left(url, 8)) <> "https://" Then
-    WScript.StdErr.WriteLine "WinHTTP requires HTTPS."
+On Error Resume Next
+Call CheckResponse()
+If Err.Number <> 0 Then
+    WScript.StdErr.WriteLine "WinHTTP client error " & Hex(Err.Number) & ": " & Err.Description
     WScript.Quit 1
 End If
+On Error GoTo 0
 
-Set request = CreateObject("WinHttp.WinHttpRequest.5.1")
-request.Open "GET", url, False
-request.SetTimeouts 5000, 5000, 5000, 10000
-request.Option(4) = 0
-request.Option(6) = False
-request.SetAutoLogonPolicy 0
-request.SetRequestHeader "Accept", "application/json"
-request.Send
+Sub CheckResponse()
+    Dim environment, mode, url, request, responseFile
+    Set environment = CreateObject("WScript.Shell").Environment("Process")
+    mode = WScript.Arguments(0)
+    url = environment("MECHEL_API_URL")
+    If LCase(Left(url, 8)) <> "https://" Then
+        WScript.StdErr.WriteLine "WinHTTP requires HTTPS."
+        WScript.Quit 1
+    End If
+    If mode = "winhttp-base" Then
+        url = url & "Objects1C/GetInfobaseBlock"
+    Else
+        url = url & "Objects1C/GetAgents"
+    End If
 
-WScript.Echo "WinHTTP: HTTP " & request.Status
-If request.Status <> 200 Then WScript.Quit 1
-contentType = request.GetResponseHeader("Content-Type")
-WScript.Echo "WinHTTP: Content-Type " & contentType
-If InStr(1, contentType, "application/json", vbTextCompare) = 0 Then
-    WScript.StdErr.WriteLine "WinHTTP expected a JSON response from GetAgents."
-    WScript.Quit 1
-End If
+    Set request = CreateObject("WinHttp.WinHttpRequest.5.1")
+    request.Open "GET", url, False
+    request.SetTimeouts 5000, 5000, 5000, 10000
+    request.Option(4) = 0
+    request.Option(6) = False
+    If mode <> "winhttp-default" Then request.SetAutoLogonPolicy 0
+    request.SetRequestHeader "Accept", "application/json"
+    If mode = "winhttp-base" Then
+        request.SetRequestHeader "token", environment("MECHEL_API_TOKEN")
+        request.SetRequestHeader "infobase", environment("MECHEL_TEST_INFOBASE")
+    End If
+    request.Send
+
+    WScript.Echo "WinHTTP: HTTP " & request.Status
+    If request.Status <> 200 Then WScript.Quit 1
+    Set responseFile = CreateObject("Scripting.FileSystemObject").CreateTextFile(WScript.Arguments(1), True, True)
+    responseFile.Write request.ResponseText
+    responseFile.Close
+    WScript.Echo "WinHTTP response saved."
+End Sub
 '''
-        bat label: 'Проверить публикацию через WinHTTP', encoding: 'UTF-8', script: '''@echo off
-"%SystemRoot%\\System32\\cscript.exe" //NoLogo "winhttp-check.vbs" "%MECHEL_API_URL%Objects1C/GetAgents"
+        withEnv(["MECHEL_WINHTTP_SCOPE=${scope}", "MECHEL_WINHTTP_RESPONSE=${responsePath}"]) {
+            bat label: "Выполнить ${method} через WinHTTP", encoding: 'UTF-8', script: '''@echo off
+"%SystemRoot%\\System32\\cscript.exe" //NoLogo "winhttp-check.vbs" "%MECHEL_WINHTTP_SCOPE%" "%MECHEL_WINHTTP_RESPONSE%"
 exit /b %ERRORLEVEL%
 '''
+        }
+        if (!fileExists('winhttp-response.json')) {
+            error("WinHTTP не сохранил файл ответа ${responsePath}. Проверьте строки после HTTP-статуса и права записи в каталог.")
+        }
+        def responseText
+        try {
+            responseText = readFile(file: 'winhttp-response.json', encoding: 'UTF-16')
+        } catch (IOException ignored) {
+            error("Не удалось прочитать файл ответа WinHTTP ${responsePath}.")
+        }
+        def response
+        try {
+            response = readJSON text: responseText, returnPojo: true
+        } catch (RuntimeException ignored) {
+            error('WinHTTP получил ответ, который не удалось разобрать как JSON.')
+        }
+        def code = response instanceof Map ? response.code?.toString() : null
+        if (!(code in ['0', '00.00', '00:00'])) {
+            def safeCode = code ==~ /[0-9]{1,2}(?:\.[0-9]{2})?/ ? code : 'не распознан'
+            error("Оркестратор ${method} через WinHTTP. Код API ${safeCode}.")
+        }
+        if (checkBlock && !(response.result instanceof Map)) {
+            error('GetInfobaseBlock вернул успешный код без объекта параметров блокировки.')
+        }
+        if (!checkBlock && response.result == null) {
+            error('GetAgents вернул успешный код без списка агентов.')
+        }
+        mechelCi.info(checkBlock ? 'WinHTTP: параметры блокировки прочитаны.' : 'WinHTTP: список агентов получен.')
     }
 }
 
@@ -67,8 +119,8 @@ pipeline {
 
     parameters {
         string(name: 'LABEL', defaultValue: 'erp_nightly', description: 'Windows-агент Jenkins')
-        choice(name: 'CHECK_SCOPE', choices: ['base', 'publication', 'compare', 'winhttp'],
-               description: 'base — список агентов и блокировка ИБ. publication — доступ через OneScript. compare — сравнение OneScript и curl.exe. winhttp — запрос через WinHTTP. База и токен нужны только для base.')
+        choice(name: 'CHECK_SCOPE', choices: ['base', 'publication', 'compare', 'winhttp', 'winhttp-default', 'winhttp-base'],
+               description: 'base и winhttp-base читают блокировку ИБ и требуют базу и токен. publication проверяет доступ через OneScript. compare сравнивает OneScript и curl.exe. winhttp использует политику 0, winhttp-default — политику WinHTTP по умолчанию.')
         string(name: 'MECHEL_TEST_INFOBASE', defaultValue: '', description: 'Имя тестовой ИБ или СЕРВЕР:ПОРТ|ИмяИБ')
         credentials(
             name: 'TOKEN',
@@ -84,7 +136,7 @@ pipeline {
             agent {
                 node {
                     label "${params.LABEL?.trim() ?: 'erp_nightly'}"
-                    customWorkspace 'mechel-api-check'
+                    customWorkspace 'workspace/mechel-api-check'
                 }
             }
             options { timeout(time: 8, unit: 'MINUTES') }
@@ -92,7 +144,8 @@ pipeline {
             steps {
                 script {
                     def scope = params.CHECK_SCOPE ?: 'base'
-                    def checkBase = scope == 'base'
+                    def checkWinHttp = scope in ['winhttp', 'winhttp-default', 'winhttp-base']
+                    def checkBase = scope in ['base', 'winhttp-base']
                     def compareClients = scope == 'compare'
                     def testBase = checkBase ? params.MECHEL_TEST_INFOBASE?.trim() : ''
                     if (checkBase && !testBase) {
@@ -105,8 +158,8 @@ pipeline {
                     def checks = checkBase ? 'доступ к публикации и чтение блокировки' : 'доступ к публикации'
                     if (compareClients) {
                         checks = 'доступ к публикации через curl.exe и OneScript'
-                    } else if (scope == 'winhttp') {
-                        checks = 'доступ к публикации через WinHTTP'
+                    } else if (checkWinHttp) {
+                        checks = checkBase ? 'чтение блокировки через WinHTTP' : 'доступ к публикации через WinHTTP'
                     }
                     currentBuild.description = checkBase ? "${scope}. ${testBase}" : scope
                     mechelCi.info("Агент ${env.NODE_NAME}. CHECK_SCOPE=${scope}. Проверяем ${checks}.")
@@ -115,11 +168,19 @@ pipeline {
                     timeout(time: 2, unit: 'MINUTES') {
                         mechelCi.loadSettings()
                     }
-                    if (scope == 'winhttp') {
+                    if (checkWinHttp) {
                         timeout(time: 1, unit: 'MINUTES') {
-                            checkPublicationWithWinHttp()
+                            if (checkBase) {
+                                withCredentials([string(credentialsId: params.TOKEN, variable: 'MECHEL_API_TOKEN')]) {
+                                    withEnv(['MECHEL_TEST_INFOBASE=' + testBase]) {
+                                        checkPublicationWithWinHttp(scope)
+                                    }
+                                }
+                            } else {
+                                checkPublicationWithWinHttp(scope)
+                                mechelCi.info('WinHTTP получил HTTP 200 с типом ответа JSON.')
+                            }
                         }
-                        mechelCi.info('WinHTTP получил HTTP 200 с типом ответа JSON.')
                         return
                     }
                     if (compareClients) {
