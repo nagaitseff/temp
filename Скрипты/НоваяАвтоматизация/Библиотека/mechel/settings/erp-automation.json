@@ -25,8 +25,6 @@
     {"id": "kniga", "address": "UKM-SAPP24:2541|ERP_MOD_KNIGA_EN_2"}
   ],
   "draftBackup": {
-    "sqlServer": "ukm-sdbs132",
-    "sqlcmd": "C:\\tools\\sqlcmd\\sqlcmd.exe",
     "directory": "D:\\DO_NOT_DELETE"
   }
 }

@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 
 
 def verify_bundles(run, scripts, agent):
@@ -218,6 +219,88 @@ def verify_locks(run, scripts):
     print("PASS nightly locks: new session code, ownership, kill, two unlock modes")
 
 
+def verify_backup(run, scripts, agent):
+    base = "local:1541|TEST_DRAFT"
+    token = "fixture-backup-token"
+    filename = "Драфт 42.bak"
+    comment = "Jenkins: job=draft-test #42"
+    directory = r"D:\DO_NOT_DELETE"
+    filename_result = filename
+    status_results = iter(((8, None), (0, 0), (0, 1)))
+    posts = []
+    queries = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def reply(self, code, result):
+            body = json.dumps({"code": code, "result": result}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            assert self.path == "/hs/backup/new"
+            posts.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.reply(0, filename_result)
+
+        def do_GET(self):
+            url = urlsplit(self.path)
+            assert url.path == "/hs/backup/status"
+            queries.append(parse_qs(url.query))
+            self.reply(*next(status_results))
+
+    settings = agent / "draft-settings.json"
+    settings.write_text(json.dumps({"drafts": [{"address": base}], "draftBackup": {"directory": directory}}),
+                        encoding="utf-8")
+    script = scripts / "АрхивироватьДрафт.os"
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            context = {
+                "MECHEL_API_URL": f"http://127.0.0.1:{server.server_port}/hs/",
+                "MECHEL_API_TRANSPORT": "http",
+                "MECHEL_API_TOKEN": token,
+                "MECHEL_RESTORE_TARGET": base,
+                "MECHEL_SETTINGS_FILE": str(settings),
+                "MECHEL_LOCK_BUILD_NUMBER": "42",
+                "BUILD_NUMBER": "43",
+                "JOB_NAME": "draft-test",
+                "MECHEL_LOG_LEVEL": "DEBUG",
+            }
+            run(script, "check", context | {"MECHEL_RESTORE_TARGET": "local:1541|OTHER_DRAFT"}, success=False)
+            run(script, "check", context)
+            assert not posts and not queries
+
+            failure = run(script, "backup", context, success=False)
+            assert "API code=8" in failure
+            request = agent / "backup-request.json"
+            saved = json.loads(request.read_text(encoding="utf-8"))
+            assert saved["filename"] == filename
+            assert posts == [{"token": token, "infobase": base, "path": directory, "comment": comment}]
+            resumed = run(script, "backup", context, timeout=50)
+            assert "Бэкап еще выполняется" in resumed and "подтвердил готовность" in resumed
+            assert len(posts) == 1
+            assert queries == [{"token": [token], "infobase": [base], "filename": [filename], "comment": [comment]}] * 3
+            assert token not in failure + resumed + (agent / "backup-draft.log").read_text(encoding="utf-8-sig")
+
+            request.rename(agent / "completed-backup.json")
+            marker = agent / "backup-request.json.pending"
+            marker.unlink()
+            filename_result = ""
+            run(script, "backup", context, success=False)
+            assert marker.is_file() and len(posts) == 2
+            blocked = run(script, "backup", context, success=False)
+            assert "Исход отправки заявки" in blocked and len(posts) == 2
+        finally:
+            server.shutdown()
+            thread.join()
+    print("PASS draft backup: allowlist, one POST, polling 0/1, resume, lost response and masking")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--oscript", default="oscript")
@@ -236,6 +319,7 @@ def main():
         shutil.copy2(source_lib / "package-loader.os", installed)
         shutil.copy2(base / "Скрипты" / "ПодготовкаИБ" / "БлокировкаИБ.os", scripts)
         shutil.copy2(base / "Скрипты" / "НочнаяСборкаERP" / "ПодготовитьФайлыОбновления.os", scripts)
+        shutil.copy2(base / "Скрипты" / "НочнаяСборкаERP" / "АрхивироватьДрафт.os", scripts)
         snapshot = agent / "settings snapshot"
         snapshot.mkdir()
         system_config = f"lib.system = {args.library_root.resolve()}\n" if args.library_root else ""
@@ -243,14 +327,14 @@ def main():
         launcher = snapshot / "run.os"
         launcher.write_text('ЗагрузитьСценарий(ПолучитьПеременнуюСреды("MECHEL_ENTRY_SCRIPT"));\n', encoding="utf-8")
 
-        def run(script, action, values, success=True):
+        def run(script, action, values, success=True, timeout=20):
             result = subprocess.run(
                 [args.oscript, "-encoding=utf-8", str(launcher), action],
                 env=os.environ | values | {"MECHEL_ENTRY_SCRIPT": str(script)},
                 cwd=agent,
                 capture_output=True,
                 encoding="utf-8",
-                timeout=20,
+                timeout=timeout,
             )
             output = result.stdout + result.stderr
             assert (result.returncode == 0) == success, output
@@ -258,6 +342,7 @@ def main():
 
         verify_bundles(run, scripts, agent)
         verify_locks(run, scripts)
+        verify_backup(run, scripts, agent)
 
 
 if __name__ == "__main__":

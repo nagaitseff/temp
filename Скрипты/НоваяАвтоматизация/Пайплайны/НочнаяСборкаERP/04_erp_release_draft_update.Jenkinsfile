@@ -15,18 +15,16 @@ pipeline {
         string(name: 'BRANCH_NAME', defaultValue: 'develop', description: 'Ветка ERP для самостоятельной сборки branch, например hotfix/2.5.27.107.')
         string(name: 'RESUME_BUILD', defaultValue: '', description: 'Номер исходной незавершенной сборки 04. Повторите ее параметры на том же агенте.')
         string(name: 'BASE_NAME', defaultValue: '', description: 'Имя драфт-базы из erp-automation.json. При автозапуске передает джоба 03.')
-        booleanParam(name: 'NEED_BACKUP', defaultValue: true, description: 'После блокировки создать и проверить резервную копию SQL Server перед изменениями базы.')
+        booleanParam(name: 'NEED_BACKUP', defaultValue: true, description: 'После блокировки создать бэкап через оркестратор и дождаться готовности файла перед изменениями базы.')
         booleanParam(name: 'LOAD_CF', defaultValue: false, description: 'Загрузить основную конфигурацию из комплекта.')
         booleanParam(name: 'LOAD_EXT', defaultValue: false, description: 'Загрузить и проверить Mechel.cfe из комплекта.')
         booleanParam(name: 'START_UPDATE', defaultValue: true, description: 'После загрузки выполнить монопольное обновление.')
         booleanParam(name: 'NEED_FIRST_MAINTENCE', defaultValue: false, description: 'Создать пользователей Разработчик и Аналитик через fm_draft.epf из api/plugins.')
         booleanParam(name: 'ENABLE_LOG', defaultValue: false, description: 'Подробный журнал Mechel уровня DEBUG.')
         credentials(name: 'TOKEN', credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
-            defaultValue: 'erp-restore-api-token', required: true, description: 'Токен оркестратора.')
+            defaultValue: 'erp-restore-api-token', required: true, description: 'Токен оркестратора для блокировки и завершения сеансов. При NEED_BACKUP нужны права на backup/new и backup/status.')
         credentials(name: 'ENTERPRISE_PASSWORD', credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
             defaultValue: 'erp-dataexchange-password', required: true, description: 'Действующий пароль DataExchange в выбранной базе.')
-        credentials(name: 'SQL_BACKUP_CREDENTIALS', credentialType: 'com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl',
-            defaultValue: 'erp-draft-sql-backup', required: false, description: 'Учетная запись SQL Server для NEED_BACKUP. Тип Username with password.')
     }
     stages {
         stage('Выбор источника файлов драфта') {
@@ -98,7 +96,7 @@ pipeline {
                     def checkBackup = params.NEED_BACKUP != false && !mechelCi.checkpointDone('backup')
                     dir(env.MECHEL_RUN_DIR) {
                         if (checkBackup) {
-                            mechelCi.archiveDraft('check', params.SQL_BACKUP_CREDENTIALS)
+                            mechelCi.archiveDraft('check', params.TOKEN)
                         }
                         env.MECHEL_EPF_FILE = params.NEED_FIRST_MAINTENCE ? mechelCi.joinPath(env.MECHEL_PLUGINS_DIR, 'fm_draft.epf') : ''
                         mechelCi.checkNightlyFiles(params.START_UPDATE && env.MECHEL_BUILD_SELECTION != 'none', env.MECHEL_EPF_FILE)
@@ -151,7 +149,7 @@ pipeline {
             options { timeout(time: 120, unit: 'MINUTES') }
             steps { script {
                 mechelCi.checkpoint('backup') { dir(env.MECHEL_RUN_DIR) {
-                    mechelCi.archiveDraft('backup', params.SQL_BACKUP_CREDENTIALS)
+                    mechelCi.archiveDraft('backup', params.TOKEN)
                 } }
             } }
         }

@@ -308,11 +308,10 @@ def removeSettingsSnapshot() {
 
 def archiveDraft(String action, String credentialId) {
     if (!credentialId) {
-        error('Выберите учетные данные SQL Server в SQL_BACKUP_CREDENTIALS.')
+        error('Выберите Secret Text с правами на бэкап в TOKEN.')
     }
-    def title = action == 'check' ? 'Проверить параметры архивирования' : 'Создать и проверить резервную копию SQL Server'
-    withCredentials([usernamePassword(credentialsId: credentialId, usernameVariable: 'MECHEL_SQL_BACKUP_USER',
-                                      passwordVariable: 'SQLCMDPASSWORD')]) {
+    def title = action == 'check' ? 'Проверить настройки архивирования' : 'Дождаться готовности бэкапа в оркестраторе'
+    withCredentials([string(credentialsId: credentialId, variable: 'MECHEL_API_TOKEN')]) {
         oneScript(title, env.MECHEL_BACKUP_SCRIPT, action)
     }
 }
@@ -639,7 +638,7 @@ def finishNightly(String tokenId = '', boolean detailed = false, String unlockAc
     reportLockState()
     if (env.MECHEL_RUN_DIR && fileExists(env.MECHEL_RUN_DIR)) {
         catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'Не удалось сохранить журналы') {
-            archiveArtifacts artifacts: "${env.MECHEL_RUN_DIR}/*.log,${env.MECHEL_RUN_DIR}/restore-guid.txt,${env.MECHEL_RUN_DIR}/smoke-allure/**",
+            archiveArtifacts artifacts: "${env.MECHEL_RUN_DIR}/*.log,${env.MECHEL_RUN_DIR}/restore-guid.txt,${env.MECHEL_RUN_DIR}/backup-request.json,${env.MECHEL_RUN_DIR}/smoke-allure/**",
                 allowEmptyArchive: true
         }
         if (env.MECHEL_KEEP_BUILD_FILES != 'true' || checkpointDone('complete')) {

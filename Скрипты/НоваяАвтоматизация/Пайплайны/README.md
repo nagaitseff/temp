@@ -8,11 +8,11 @@
 | **01_erp_develop_build** | Собрать файлы из develop, обновить ночную базу и опубликовать комплект для МТ и драфтов. [Jenkinsfile](НочнаяСборкаERP/01_erp_develop_build.Jenkinsfile) |
 | **02_erp_mt_develop_update** | Обновить ERP_MT_DEVELOP комплектом из 01. [Jenkinsfile](НочнаяСборкаERP/02_erp_mt_develop_update.Jenkinsfile) |
 | **03_erp_trigger_release_drafts** | Передать комплект из 01 в очередь обновления драфтов. [Jenkinsfile](НочнаяСборкаERP/03_erp_trigger_release_drafts.Jenkinsfile) |
-| **04_erp_release_draft_update** | Сделать SQL-копию и обновить один драфт. [Jenkinsfile](НочнаяСборкаERP/04_erp_release_draft_update.Jenkinsfile) |
+| **04_erp_release_draft_update** | Дождаться бэкапа через оркестратор и обновить один драфт. [Jenkinsfile](НочнаяСборкаERP/04_erp_release_draft_update.Jenkinsfile) |
 | **99_erp_cleanup** | Проверить сроки хранения и очистить сетевые артефакты ERP. Для отчета снимите `APPLY_CHANGES`. [Правила хранения](НочнаяСборкаERP/README.md#очистка-сетевых-артефактов) · [Jenkinsfile](99_erp_cleanup.Jenkinsfile) |
 | **ПроверитьАПИ** | Проверить доступ с рабочего агента. Режим `publication` читает список агентов, `base` дополнительно читает блокировку ИБ. Режим `compare` сравнивает ответы для OneScript и Windows `curl.exe`. [Установка и проверка API](../Библиотека/mechel/docs/ПРОВЕРКА.md) · [Jenkinsfile](ПроверитьАПИ.Jenkinsfile) |
 
-Сценарии ночной линии, общие настройки, повтор и SQL-копии описаны отдельно. [Ночная сборка ERP и обновление драфтов](НочнаяСборкаERP/README.md)
+Сценарии ночной линии, общие настройки, повтор и бэкапы описаны отдельно. [Ночная сборка ERP и обновление драфтов](НочнаяСборкаERP/README.md)
 
 ## Где разбирать сбой
 

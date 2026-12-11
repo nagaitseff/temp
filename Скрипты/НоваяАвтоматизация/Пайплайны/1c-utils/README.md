@@ -71,7 +71,7 @@ pipeline {
 
 ### draftTargets
 
-`draftTargets(entries, String field = 'drafts')` принимает список объектов с `id` и `address`. Проверяет уникальность ID и имени ИБ, формат адресов и зарезервированные значения. Возвращает новый список объектов `id`, `address` и `name` в исходном порядке. Пример — `def drafts = mechelCi.draftTargets([[id: 'qa-01', address: 'TEST:6541|ERP_QA']])`. Поля конкретных операций, например `sqlServer`, читают из снимка полной конфигурации соответствующие скрипты.
+`draftTargets(entries, String field = 'drafts')` принимает список объектов с `id` и `address`. Проверяет уникальность ID и имени ИБ, формат адресов и зарезервированные значения. Возвращает новый список объектов `id`, `address` и `name` в исходном порядке. Пример — `def drafts = mechelCi.draftTargets([[id: 'qa-01', address: 'TEST:6541|ERP_QA']])`.
 
 ### joinPath
 
@@ -126,7 +126,7 @@ pipeline {
 
 ### archiveDraft
 
-`archiveDraft(String action, String credentialId)` запускает `АрхивироватьДрафт.os` с секретом типа Username with password. `check` проверяет настройки, путь к `sqlcmd.exe` и наличие реквизитов. `backup` создает `.bak` и выполняет `RESTORE VERIFYONLY`. Пароль передается через `SQLCMDPASSWORD`. Вызывайте `backup` после успешной блокировки и до операций, меняющих базу. Пример — `mechelCi.archiveDraft('backup', params.SQL_BACKUP_CREDENTIALS)` внутри `dir(env.MECHEL_RUN_DIR)`. При ошибке команда останавливает этап. [Как настроить SQL-копию](../НочнаяСборкаERP/README.md#архивирование-драфтов)
+`archiveDraft(String action, String credentialId)` запускает `АрхивироватьДрафт.os` и передает Secret Text в `MECHEL_API_TOKEN`. Команда `check` проверяет настройки и адрес. Команда `backup` создает заявку или продолжает опрос по имени файла из `backup-request.json`. Вызывайте `mechelCi.archiveDraft('backup', params.TOKEN)` внутри `dir(env.MECHEL_RUN_DIR)` после блокировки и до обновления базы. При ошибке команда останавливает этап. [Архивирование драфтов](../НочнаяСборкаERP/README.md#архивирование-драфтов)
 
 ### restoreNightly
 
@@ -172,7 +172,7 @@ pipeline {
 
 ### checkpoint
 
-`checkpoint(String key, Closure operation)` вызывает операцию и записывает отметку только после успешного возврата. Пример — `mechelCi.checkpoint('backup') { dir(env.MECHEL_RUN_DIR) { mechelCi.archiveDraft('backup', params.SQL_BACKUP_CREDENTIALS) } }`. Внешняя заявка на восстановление дополнительно защищена файлом GUID и маркером отправки.
+`checkpoint(String key, Closure operation)` вызывает операцию и записывает отметку только после успешного возврата. Пример — `mechelCi.checkpoint('backup') { dir(env.MECHEL_RUN_DIR) { mechelCi.archiveDraft('backup', params.TOKEN) } }`. Скрипты сохраняют результат отправки заявки отдельно от отметки выполнения. Для восстановления это GUID, для бэкапа — имя файла.
 
 ### selectedFiles
 
@@ -212,7 +212,7 @@ pipeline {
 
 ### finishNightly
 
-`finishNightly()` архивирует журналы и GUID, записывает статус использования комплекта, удаляет подтвержденные временные файлы и отправляет итог группе `dev`. После прерванного запуска локальные CF/CFE сохраняются для повтора. Пример — `mechelCi.finishNightly()` в `post.cleanup`. Старая форма с тремя аргументами поддерживается. Базу открывает последний успешный этап Jenkinsfile.
+`finishNightly()` архивирует журналы, `restore-guid.txt` и `backup-request.json`, записывает статус использования комплекта, удаляет временные файлы завершенной сборки и отправляет итог группе `dev`. После прерванного запуска локальные CF/CFE сохраняются для повтора. Пример — `mechelCi.finishNightly()` в `post.cleanup`. Старая форма с тремя аргументами поддерживается. Базу открывает последний успешный этап Jenkinsfile.
 
 ## Как развивать модуль
 
