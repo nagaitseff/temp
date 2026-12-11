@@ -243,6 +243,15 @@ def loadSettings() {
         error('В erp-automation.json заполните orchestrator.url. Укажите HTTP(S)-адрес публикации до /hs/ включительно, без учетных данных и параметров запроса.')
     }
     env.MECHEL_API_URL = orchestratorUrl.trim().replaceFirst(/\/?$/, '/')
+    def transport = config.orchestrator.containsKey('transport') ? config.orchestrator.transport : 'http'
+    if (!(transport in ['http', 'winhttp'])) {
+        error('В erp-automation.json задайте orchestrator.transport как http или winhttp.')
+    }
+    if (transport == 'winhttp' && !env.MECHEL_API_URL.toLowerCase().startsWith('https://')) {
+        error('Для orchestrator.transport=winhttp укажите HTTPS-адрес в orchestrator.url.')
+    }
+    env.MECHEL_API_TRANSPORT = transport
+    info("Транспорт оркестратора из общих настроек: ${transport}.")
     config.drafts = draftTargets(config.drafts)
     config.nightly.target = baseAddress(config.nightly.target, 'nightly.target')
     config.nightly.restoreSource = baseAddress(config.nightly.restoreSource, 'nightly.restoreSource')

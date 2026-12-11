@@ -37,6 +37,7 @@ GET_CASES = {
     "audit/AIR": ({"full": "1", "infobase": BASE}, ""),
     "audit/VIR": ({"infobase": BASE}, ""),
     "loading1c/status": ({"guid": GUID, "token": TOKEN}, None),
+    "backup/status": ({"infobase": BASE, "filename": "ERP-test.bak", "comment": COMMENT, "token": TOKEN}, None),
     "run1c/generate": ({"infobase": BASE, "appname": "test-app", "user": "Аналитик",
                        "comment": COMMENT, "token": TOKEN}, LAUNCH_TOKEN),
 }
@@ -62,9 +63,12 @@ POST_CASES = {
         "sourceinfobase": "SOURCE", "targetinfobase": "TARGET", "test": 1,
         "makecopy": True, "user": "Аналитик", "osname": r"DOMAIN\analyst",
     }, GUID),
+    "backup/new": ({"infobase": BASE, "path": r"D:\ERPBackups", "comment": COMMENT}, "ERP-test.bak"),
 }
 
 UNLOCK = {"infobase": BASE, "SessionsLockEnabled": False, "LockScheduledJobs": False, "comment": "Проверка снятия"}
+RESTORE_FROM_BAK = {"targetinfobase": "TARGET", "test": 1, "pathtobakfile": r"D:\ERPBackups\ERP-test.bak",
+                    "type_uuid": GUID, "projectteams_uuid": GUID}
 
 
 def main() -> int:
@@ -75,6 +79,7 @@ def main() -> int:
     errors: list[str] = []
     calls: Counter[tuple[str, str]] = Counter()
     states = iter((1, 2, 0))
+    backup_states = iter((0, 1))
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: object) -> None:
@@ -134,6 +139,8 @@ def main() -> int:
             assert actual == {key: [value] for key, value in expected.items()}, "GET parameters"
             if route == "loading1c/status":
                 self.respond(next(states), code="00.00")
+            elif route == "backup/status":
+                self.respond(next(backup_states), code="00.00")
             elif route == "Objects1C/GetInfobaseBlock":
                 self.respond(result, code="00:00")
             else:
@@ -147,6 +154,8 @@ def main() -> int:
             expected, result = POST_CASES[route]
             if route == "Objects1C/SetInfobaseBlock" and calls["POST", route] == 2:
                 expected = UNLOCK
+            elif route == "loading1c/new" and calls["POST", route] == 2:
+                expected = RESTORE_FROM_BAK
             assert body == expected, "POST body"
             assert all(type(body[key]) is type(value) for key, value in expected.items()), "JSON field types"
             self.respond(result, code="00.00" if route == "loading1c/new" else 0)
@@ -173,7 +182,7 @@ def main() -> int:
             worker.start()
             try:
                 endpoint = f"http://127.0.0.1:{server.server_port}/hs/"
-                env = {**os.environ, "MECHEL_API_URL": endpoint,
+                env = {**os.environ, "MECHEL_API_URL": endpoint, "MECHEL_API_TRANSPORT": "http",
                        "MECHEL_API_TOKEN": TOKEN, "MECHEL_TEST_INFOBASE": BASE}
 
                 def run(script: Path, *extra: str) -> subprocess.CompletedProcess[str]:
@@ -200,7 +209,8 @@ def main() -> int:
     expected_calls = Counter({("GET", route): 1 for route in GET_CASES})
     expected_calls.update({("POST", route): 1 for route in POST_CASES})
     expected_calls.update({("GET", "Objects1C/GetAgents"): 2, ("GET", "Objects1C/GetInfobaseBlock"): 4,
-                           ("GET", "loading1c/status"): 2, ("POST", "Objects1C/SetInfobaseBlock"): 1})
+                           ("GET", "loading1c/status"): 2, ("POST", "Objects1C/SetInfobaseBlock"): 1,
+                           ("GET", "backup/status"): 1, ("POST", "loading1c/new"): 1})
     if (len(smoke_runs) != 2 or any(result.returncode for result in results) or errors or calls != expected_calls
             or any("Чтение параметров блокировки выполнено" not in result.stdout for result in smoke_runs)
             or os.path.normcase(installed_library) not in os.path.normcase(smoke_runs[1].stdout)):

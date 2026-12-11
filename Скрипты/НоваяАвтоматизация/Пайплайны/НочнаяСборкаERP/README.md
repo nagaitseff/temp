@@ -64,6 +64,7 @@
 | `runtime.pluginsDirectory`, `runtime.updateEpf` | Необязательные пути к плагинам и обработке монопольного обновления. По умолчанию используются `plugins` внутри каталога скриптов и обработка Vanessa Runner внутри системных пакетов. |
 | `runtime.platformRoot`, `platformVersion` | Корень установки клиента 1С для Universal builder и точная версия платформы для всей автоматизации. Ночная линия находит установленную версию через `v8find`. |
 | `orchestrator.url` | HTTP(S)-адрес веб-публикации оркестратора до `/hs/`. Джоба передает его OneScript в `MECHEL_API_URL`. Меняйте в общем JSON. |
+| `orchestrator.transport` | `http` использует штатный клиент OneScript и применяется при отсутствии поля. `winhttp` требует HTTPS и mechel 2.0.9 на агенте. Джоба передает выбор в `MECHEL_API_TRANSPORT`. |
 | `artifactsRoot` | Общая сетевая папка комплектов и архивов сборок. |
 | `mailingList` | Необязательный полный путь к файлу рассылки. По умолчанию берется `mailing-list.json` рядом с настройками. |
 | `repository` | `url` репозитория ERP и `credentialId` для доступа. |

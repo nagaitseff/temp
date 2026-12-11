@@ -24,14 +24,10 @@ exit /b %ERRORLEVEL%
     }
 }
 
-def checkPublicationWithWinHttp(String scope, String testBase = '') {
-    def checkBlock = scope == 'winhttp-base'
-    def method = checkBlock ? 'GetInfobaseBlock' : 'GetAgents'
+def checkPublicationWithWinHttp(String scope) {
+    def method = 'GetAgents'
     def policy = scope == 'winhttp-default' ? 'политика Windows по умолчанию' : 'SetAutoLogonPolicy(0)'
     def requestUrl = "${env.MECHEL_API_URL}Objects1C/${method}"
-    if (checkBlock) {
-        requestUrl += '?infobase=' + java.net.URLEncoder.encode(testBase, 'UTF-8')
-    }
     mechelCi.info("WinHTTP: GET Objects1C/${method}, ${policy}.")
     dir(env.MECHEL_SETTINGS_DIR) {
         def responsePath = mechelCi.joinPath(pwd().replace('/', '\\'), 'winhttp-response.json')
@@ -47,7 +43,7 @@ On Error GoTo 0
 WScript.Quit 0
 
 Sub CheckResponse()
-    Dim environment, mode, url, request, token, body, responseFile
+    Dim environment, mode, url, request, body, responseFile
     operation = "read process settings"
     WScript.Echo "WinHTTP: script started."
     Set environment = CreateObject("WScript.Shell").Environment("Process")
@@ -65,12 +61,6 @@ Sub CheckResponse()
     request.Option(6) = False
     If mode <> "winhttp-default" Then request.SetAutoLogonPolicy 0
     request.SetRequestHeader "Accept", "application/json"
-    If mode = "winhttp-base" Then
-        token = environment("MECHEL_API_TOKEN")
-        If Len(Trim(token)) = 0 Then WScript.Quit 4
-        operation = "set API token header"
-        request.SetRequestHeader "token", token
-    End If
     operation = "send HTTPS request"
     WScript.Echo "WinHTTP: sending request."
     request.Send
@@ -105,7 +95,6 @@ exit /b %ERRORLEVEL%
         def exitReasons = [
             2: 'Веб-публикация вернула HTTP-статус, отличный от 200. Статус указан выше.',
             3: 'Веб-публикация вернула HTTP 200 без тела ответа.',
-            4: 'Jenkins передал пустой API-токен.',
             5: 'Веб-публикация вернула HTTP 401 при Windows-аутентификации. Проверьте доступ агента к публикации.'
         ]
         if (exitCode != 0) {
@@ -134,26 +123,12 @@ exit /b %ERRORLEVEL%
         def code = response instanceof Map ? response.code?.toString() : null
         if (!(code in ['0', '00.00', '00:00'])) {
             def safeCode = code ==~ /[0-9]{1,2}(?:\.[0-9]{2})?/ ? code : 'не распознан'
-            def hints = [
-                '5': 'Оркестратор не получил параметр token.',
-                '6': 'Оркестратор не распознал токен. Проверьте выбранный TOKEN.',
-                '7': 'Токен недействителен.',
-                '8': 'У токена нет прав на чтение блокировки.',
-                '9': 'Проверьте имя ИБ и кластера в MECHEL_TEST_INFOBASE.',
-                '10': 'Найдено несколько баз. Укажите имя кластера вместе с именем ИБ.',
-                '11': 'У токена нет прав на проект этой ИБ.',
-                '12': 'Оркестратор не получил параметры блокировки. Проверьте настроенную учетную запись управления ИБ.'
-            ]
-            def hint = checkBlock && hints[safeCode] ? ' ' + hints[safeCode] : ''
-            error("Оркестратор ${method} через WinHTTP. Код API ${safeCode}.${hint}")
+            error("Оркестратор ${method} через WinHTTP. Код API ${safeCode}.")
         }
-        if (checkBlock && !(response.result instanceof Map)) {
-            error('GetInfobaseBlock вернул успешный код без объекта параметров блокировки.')
-        }
-        if (!checkBlock && response.result == null) {
+        if (response.result == null) {
             error('GetAgents вернул успешный код без списка агентов.')
         }
-        mechelCi.info(checkBlock ? 'WinHTTP: параметры блокировки прочитаны.' : 'WinHTTP: список агентов получен.')
+        mechelCi.info('WinHTTP: список агентов получен.')
     }
 }
 
@@ -165,7 +140,7 @@ pipeline {
     parameters {
         string(name: 'LABEL', defaultValue: 'erp_nightly', description: 'Windows-агент Jenkins')
         choice(name: 'CHECK_SCOPE', choices: ['base', 'publication', 'compare', 'winhttp', 'winhttp-default', 'winhttp-base'],
-               description: 'base и winhttp-base читают блокировку ИБ и требуют базу и токен. publication проверяет доступ через OneScript. compare сравнивает OneScript и curl.exe. winhttp использует политику 0, winhttp-default — политику WinHTTP по умолчанию.')
+               description: 'base и winhttp-base читают блокировку ИБ и требуют базу и токен. publication и base используют транспорт из erp-automation.json. winhttp-base проверяет mechel через WinHTTP. compare сравнивает OneScript и curl.exe. winhttp использует политику 0, winhttp-default — политику WinHTTP по умолчанию.')
         string(name: 'MECHEL_TEST_INFOBASE', defaultValue: '', description: 'Имя тестовой ИБ или СЕРВЕР:ПОРТ|ИмяИБ')
         credentials(
             name: 'TOKEN',
@@ -189,7 +164,7 @@ pipeline {
             steps {
                 script {
                     def scope = params.CHECK_SCOPE ?: 'base'
-                    def checkWinHttp = scope in ['winhttp', 'winhttp-default', 'winhttp-base']
+                    def checkWinHttp = scope in ['winhttp', 'winhttp-default']
                     def checkBase = scope in ['base', 'winhttp-base']
                     def compareClients = scope == 'compare'
                     def testBase = checkBase ? params.MECHEL_TEST_INFOBASE?.trim() : ''
@@ -204,7 +179,9 @@ pipeline {
                     if (compareClients) {
                         checks = 'доступ к публикации через curl.exe и OneScript'
                     } else if (checkWinHttp) {
-                        checks = checkBase ? 'чтение блокировки через WinHTTP' : 'доступ к публикации через WinHTTP'
+                        checks = 'доступ к публикации через WinHTTP'
+                    } else if (scope == 'winhttp-base') {
+                        checks = 'чтение блокировки через WinHTTP в mechel'
                     }
                     currentBuild.description = checkBase ? "${scope}. ${testBase}" : scope
                     mechelCi.info("Агент ${env.NODE_NAME}. CHECK_SCOPE=${scope}. Проверяем ${checks}.")
@@ -215,13 +192,7 @@ pipeline {
                     }
                     if (checkWinHttp) {
                         timeout(time: 1, unit: 'MINUTES') {
-                            if (checkBase) {
-                                withCredentials([string(credentialsId: params.TOKEN, variable: 'MECHEL_API_TOKEN')]) {
-                                    checkPublicationWithWinHttp(scope, testBase)
-                                }
-                            } else {
-                                checkPublicationWithWinHttp(scope)
-                            }
+                            checkPublicationWithWinHttp(scope)
                         }
                         return
                     }
@@ -236,7 +207,13 @@ pipeline {
                         if (!fileExists(scriptPath)) {
                             error("На агенте не найден ${scriptPath}. Скопируйте агентский ПроверитьАПИ.os в каталог скриптов.")
                         }
-                        withEnv(['MECHEL_TEST_INFOBASE=' + testBase]) {
+                        def diagnosticEnv = ['MECHEL_TEST_INFOBASE=' + testBase]
+                        if (scope == 'winhttp-base') {
+                            diagnosticEnv.add('MECHEL_API_TRANSPORT=winhttp')
+                        } else if (compareClients) {
+                            diagnosticEnv.add('MECHEL_API_TRANSPORT=http')
+                        }
+                        withEnv(diagnosticEnv) {
                             if (!checkBase) {
                                 mechelCi.oneScript('Проверить API оркестратора', scriptPath)
                             } else {
