@@ -96,7 +96,7 @@ pipeline {
                 stage('Снятие блокировки базы') {
                     steps { script {
                         mechelCi.checkpoint('ready-to-unlock') {}
-                        mechelCi.lock('unlock', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
+                        mechelCi.lock('unlock-with-jobs', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
                         mechelCi.checkpoint('complete') {}
                     } }
                 }

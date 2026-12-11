@@ -152,6 +152,7 @@ def verify_cleanup(run, script, context, partial, completed, share):
 
 def verify_locks(run, scripts):
     block = {"SessionsLockEnabled": False, "LockScheduledJobs": False}
+    ignore_job_flag = False
     posts = []
     code = "fixture-session-code"
     token = "fixture-api-token"
@@ -178,10 +179,14 @@ def verify_locks(run, scripts):
             assert data["token"] == token
             posts.append(action)
             if action == "SetInfobaseBlock":
+                if ignore_job_flag:
+                    data.pop("LockScheduledJobs", None)
                 block.update(data)
             else:
                 assert action == "KillAllSessionsAndConnections"
                 assert data["timeout"] == 30
+                assert block["SessionsLockEnabled"].lower() == "true"
+                assert block["LockScheduledJobs"].lower() == "true"
             self.reply(True)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
@@ -206,17 +211,48 @@ def verify_locks(run, scripts):
             assert block["SessionStartPermissionCode"] == code
             foreign = run(script, "unlock-with-jobs", context | {"BUILD_NUMBER": "43"}, success=False)
             assert "блокировка другой операции" in foreign
+            same_job = run(script, "lock", context | {"BUILD_NUMBER": "43"}, success=False)
+            assert "RESUME_BUILD=42" in same_job
+            other_job = run(script, "lock", context | {"JOB_NAME": "other-job"}, success=False)
+            assert "RESUME_BUILD=" not in other_job
+            resumed = context | {"BUILD_NUMBER": "43", "MECHEL_LOCK_BUILD_NUMBER": "42", "MECHEL_REQUIRE_OWN_LOCK": "true"}
+            output = run(script, "lock", resumed)
+            assert "Подтверждена действующая блокировка сборки #42" in output
             assert len(posts) == 2
-            run(script, "unlock", context)
+            wrong_code = resumed | {"MECHEL_SESSION_PERMISSION_CODE": "changed-fixture-code"}
+            run(script, "lock", wrong_code)
+            assert posts[2:] == ["SetInfobaseBlock"]
+            assert block["SessionStartPermissionCode"] == "changed-fixture-code"
+            run(script, "unlock", resumed)
             assert block["SessionsLockEnabled"].lower() == "false"
             assert block["LockScheduledJobs"].lower() == "true"
             run(script, "lock-and-kick", context)
             run(script, "unlock-with-jobs", context)
             assert block["LockScheduledJobs"].lower() == "false"
+
+            ignore_job_flag = True
+            start = len(posts)
+            failure = run(script, "lock-and-kick", context, success=False)
+            assert "не подтвердил установку блокировки регламентных заданий" in failure
+            assert posts[start:] == ["SetInfobaseBlock"]
+            ignore_job_flag = False
+            resumed_output = run(script, "lock-and-kick", resumed)
+            assert "Блокировка регламентных заданий подтверждена" in resumed_output
+            ignore_job_flag = True
+            failure = run(script, "unlock-with-jobs", resumed, success=False)
+            assert "не подтвердил снятие блокировки регламентных заданий" in failure
+            assert block["SessionsLockEnabled"].lower() == "false"
+            assert block["LockScheduledJobs"].lower() == "true"
+            start = len(posts)
+            run(script, "unlock-with-jobs", resumed | {"MECHEL_LOCK_BUILD_NUMBER": "99"}, success=False)
+            assert len(posts) == start
+            ignore_job_flag = False
+            run(script, "unlock-with-jobs", resumed)
+            assert block["LockScheduledJobs"].lower() == "false"
         finally:
             server.shutdown()
             thread.join()
-    print("PASS nightly locks: new session code, ownership, kill, two unlock modes")
+    print("PASS locks: resume, ownership, job lock confirmed before kill, partial unlock recovery")
 
 
 def verify_backup(run, scripts, agent):

@@ -179,7 +179,7 @@ pipeline {
         booleanParam(name: 'SETUP_TOOLKIT', defaultValue: true,
                      description: 'Установить Infostart Toolkit при его отсутствии и назначить роль «Полные права» Toolkit пользователям DataExchange, Разработчик и Аналитик. Уже установленная версия используется повторно.')
         booleanParam(name: 'RUN_MONOPOLY_UPDATE', defaultValue: true,
-                     description: 'После выбранных установок запустить в 1С:Предприятии штатное монопольное обновление данных ERP. Например, включите после установки CF и Mechel. Снимите, если хотите выполнить обновление отдельно.')
+                     description: 'Запустить штатное монопольное обновление данных ERP после выбранных установок.')
         string(name: 'ENTERPRISE_USER', defaultValue: 'DataExchange',
                description: 'Имя пользователя внутри TARGET_INFOBASE с правами на выбранные операции. Например, DataExchange. При RESTORE_COPY оркестратор установит пароль этому пользователю.')
         credentials(
@@ -198,7 +198,7 @@ pipeline {
             credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
             defaultValue: 'erp-restore-api-token',
             required: true,
-            description: 'Выберите Jenkins Secret Text с токеном оркестратора. Например, erp-restore-api-token. Он нужен для восстановления, опроса заявки и управления блокировкой тестовой базы.'
+            description: 'Jenkins Secret Text с токеном оркестратора, например erp-restore-api-token. Для prepare нужны права на блокировку и завершение сеансов тестовой базы, при восстановлении также на загрузку копии.'
         )
         string(name: 'LABEL', defaultValue: 'erp_nightly',
                description: 'Метка Windows-агента Jenkins с установленными OneScript и 1С. Например, erp_nightly. С той же меткой и на том же агенте переиспользуется существующий клон ERP.')
@@ -389,12 +389,12 @@ pipeline {
             }
         }
 
-        stage('Блокировка базы-приемника') {
+        stage('Блокировка базы-приемника и завершение сеансов') {
             when { expression { env.MECHEL_RESTORE_MODE != 'wait' && !mechelCi.checkpointDone('ready-to-unlock') } }
             steps {
                 script {
                     withEnv(["MECHEL_REQUIRE_OWN_LOCK=${mechelCi.checkpointDone('locked')}"]) {
-                        mechelCi.lock('lock', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.VERBOSE_LOG == true)
+                        mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.VERBOSE_LOG == true)
                     }
                     mechelCi.checkpoint('locked') {}
                 }
@@ -541,7 +541,7 @@ pipeline {
             steps {
                 script {
                     mechelCi.checkpoint('ready-to-unlock') {}
-                    mechelCi.lock('unlock', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.VERBOSE_LOG == true)
+                    mechelCi.lock('unlock-with-jobs', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.VERBOSE_LOG == true)
                     mechelCi.checkpoint('complete') {}
                 }
             }

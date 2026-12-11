@@ -45,7 +45,7 @@ def lock(String action, String target, String credentialId, boolean detailed) {
     def title = [
         'check-free': 'Проверить блокировку перед восстановлением',
         lock: 'Запретить вход новых сеансов',
-        'lock-and-kick': 'Заблокировать базу и завершить действующие сеансы',
+        'lock-and-kick': 'Запретить новые сеансы и регламентные задания, завершить действующие соединения',
         unlock: 'Разрешить вход новых сеансов',
         'unlock-with-jobs': 'Разрешить вход и регламентные задания'
     ][action]
