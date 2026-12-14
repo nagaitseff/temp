@@ -132,6 +132,30 @@ exit /b %ERRORLEVEL%
     }
 }
 
+def checkNightlySessions(String target) {
+    def cluster = target.split(/\|/, 2)[0]
+    def workspace = pwd()
+    def scriptPath = "${env.MECHEL_SETTINGS_DIR}/get-sessions.os"
+    def reportPath = "${env.MECHEL_SETTINGS_DIR}/get-sessions.json"
+    writeFile file: scriptPath, encoding: 'UTF-8', text: '''#Использовать mechel
+
+Кластер = ПолучитьПеременнуюСреды("MECHEL_SESSIONS_CLUSTER");
+Приемник = ПолучитьПеременнуюСреды("MECHEL_SESSIONS_TARGET");
+ПутьОтчета = ПолучитьПеременнуюСреды("MECHEL_SESSIONS_REPORT");
+Лог = Новый ЛогМечел("GetSessions", "INFO");
+Клиент = Новый АПИКлиент(, Лог);
+Сеансы = Клиент.ПолучитьСеансыКластера(Кластер);
+Отчет = Новый Структура("cluster,target,result", Кластер, Приемник, Сеансы);
+ПолучитьДвоичныеДанныеИзСтроки(АПИСлужебный.ВJSON(Отчет), КодировкаТекста.UTF8, Ложь).Записать(ПутьОтчета);
+'''
+    mechelCi.info("GetSessions. Кластер: ${cluster}. Ночная база: ${target}.")
+    withEnv(["MECHEL_SESSIONS_CLUSTER=${cluster}", "MECHEL_SESSIONS_TARGET=${target}",
+             "MECHEL_SESSIONS_REPORT=${workspace}/${reportPath}"]) {
+        mechelCi.oneScript('Получить сеансы кластера', "${workspace}/${scriptPath}")
+    }
+    archiveArtifacts artifacts: reportPath
+}
+
 pipeline {
     agent none
 
@@ -139,8 +163,8 @@ pipeline {
 
     parameters {
         string(name: 'LABEL', defaultValue: 'erp_nightly', description: 'Windows-агент Jenkins')
-        choice(name: 'CHECK_SCOPE', choices: ['base', 'publication', 'compare', 'winhttp', 'winhttp-default', 'winhttp-base'],
-               description: 'base и winhttp-base читают блокировку ИБ и требуют базу и токен. publication и base используют транспорт из erp-automation.json. winhttp-base проверяет mechel через WinHTTP. compare сравнивает OneScript и curl.exe. winhttp использует политику 0, winhttp-default — политику WinHTTP по умолчанию.')
+        choice(name: 'CHECK_SCOPE', choices: ['base', 'publication', 'compare', 'winhttp', 'winhttp-default', 'winhttp-base', 'sessions'],
+               description: 'base и winhttp-base читают блокировку ИБ и требуют базу и токен. publication и base используют транспорт из erp-automation.json. winhttp-base проверяет mechel через WinHTTP. compare сравнивает OneScript и curl.exe. winhttp использует политику 0, winhttp-default — политику WinHTTP по умолчанию. sessions сохраняет сеансы кластера ночной базы в get-sessions.json.')
         string(name: 'MECHEL_TEST_INFOBASE', defaultValue: '', description: 'Имя тестовой ИБ или СЕРВЕР:ПОРТ|ИмяИБ')
         credentials(
             name: 'TOKEN',
@@ -182,13 +206,21 @@ pipeline {
                         checks = 'доступ к публикации через WinHTTP'
                     } else if (scope == 'winhttp-base') {
                         checks = 'чтение блокировки через WinHTTP в mechel'
+                    } else if (scope == 'sessions') {
+                        checks = 'чтение сеансов кластера ночной базы'
                     }
                     currentBuild.description = checkBase ? "${scope}. ${testBase}" : scope
                     mechelCi.info("Агент ${env.NODE_NAME}. CHECK_SCOPE=${scope}. Проверяем ${checks}.")
 
                     mechelCi.info('Загружаем общие настройки ERP. Общий лимит 2 минуты.')
-                    timeout(time: 2, unit: 'MINUTES') {
+                    def settings = timeout(time: 2, unit: 'MINUTES') {
                         mechelCi.loadSettings()
+                    }
+                    if (scope == 'sessions') {
+                        timeout(time: 3, unit: 'MINUTES') {
+                            checkNightlySessions(settings.nightly.target)
+                        }
+                        return
                     }
                     if (checkWinHttp) {
                         timeout(time: 1, unit: 'MINUTES') {
