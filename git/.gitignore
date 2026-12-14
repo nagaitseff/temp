@@ -1,19 +1,33 @@
+# Локальные настройки окружения и примеры для команды.
 .env
-.scannerwork
-.sonar
-.obsidian
-build/
-allure/*
-!allure/README.md
-out/
-/*.txt
-*.orig
-src/cf/*.orig
-src/cfe/*.orig
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+/.obsidian/
+
+# Сборка и отчёты.
+/.scannerwork/
+/.sonar/
+/build/
+/out/
+/allure/*
+!/allure/README.md
+
+# Служебный индекс выгрузки конфигурации и расширений.
 ConfigDumpInfo.xml
-commits.json
-ConstantsForJobs.json
-tests/smoke/**
-tools/epf/**
+*.orig
+
+# Генерируемые отчёты и данные из исходных правил проекта.
+/commits.json
+/ConstantsForJobs.json
+
+# Сохранённые исключения проекта для локальных тестов и утилит.
+/tests/smoke/**
+/tools/epf/**
 !.gitkeep
 !.keep
+
+# Служебные файлы Windows.
+Thumbs.db
+Desktop.ini
