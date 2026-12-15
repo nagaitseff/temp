@@ -54,7 +54,9 @@ def lock(String action, String target, String credentialId, boolean detailed) {
     }
     def locking = action in ['lock', 'lock-and-kick']
     def unlocking = action in ['unlock', 'unlock-with-jobs']
-    withEnv(["MECHEL_RESTORE_TARGET=${target}", "MECHEL_LOG_LEVEL=${detailed ? 'DEBUG' : 'INFO'}"]) {
+    def guarded = env.MECHEL_TARGET_LOCK == targetResource(target)
+    withEnv(["MECHEL_RESTORE_TARGET=${target}", "MECHEL_LOG_LEVEL=${detailed ? 'DEBUG' : 'INFO'}",
+             "MECHEL_TARGET_GUARDED=${guarded}"]) {
         withCredentials([string(credentialsId: credentialId, variable: 'MECHEL_API_TOKEN')]) {
             if (locking || unlocking) {
                 env.MECHEL_LOCK_TARGET = target
@@ -197,6 +199,19 @@ def joinPath(String directory, String name) {
     return directory.endsWith('\\') ? directory + name : directory + '\\' + name
 }
 
+def targetResource(String target) {
+    def address = baseAddress(target, 'адрес базы для очереди Jenkins')
+    // Привязка к имени ИБ ставит в одну очередь обращения через короткое имя сервера и DNS-псевдоним.
+    return 'mechel-ib-' + address.substring(address.indexOf('|') + 1)
+}
+
+def configuredFile(def value, String directory, String field) {
+    if (value instanceof String && value ==~ /[^\\\/:*?"<>|\r\n]+/ && !value.endsWith('.') && value == value.trim()) {
+        return joinPath(directory, value)
+    }
+    return windowsPath(value, field)
+}
+
 def loadSettings() {
     def primarySource = windowsPath(env.MECHEL_SETTINGS_FILE ?: '\\\\ukm-sapp108\\ERP_Project\\erp-automation.json', 'MECHEL_SETTINGS_FILE')
     def fallbackDirectory = windowsPath(env.MECHEL_SCRIPTS_DIR ?: 'C:\\OneScript_2\\api', 'MECHEL_SCRIPTS_DIR')
@@ -284,6 +299,7 @@ def loadSettings() {
     }
     env.OSCRIPT_PATH = windowsPath(runtime.executable ?: joinPath(home, 'bin\\oscript.exe'), 'runtime.executable')
     env.MECHEL_PREPARE_SCRIPT = joinPath(scripts, 'ПодготовитьФайлыОбновления.os')
+    env.MECHEL_WORK_REPORT_SCRIPT = joinPath(scripts, 'ПодготовитьСообщениеОСборке.os')
     env.MECHEL_BACKUP_SCRIPT = joinPath(scripts, 'АрхивироватьДрафт.os')
     env.MECHEL_LOCK_SCRIPT = joinPath(scripts, 'БлокировкаИБ.os')
     env.MECHEL_BUILD_SCRIPT = joinPath(scripts, 'СобратьКонфигурациюИБ.os')
@@ -297,6 +313,24 @@ def loadSettings() {
     env.MECHEL_GIT_URL = config.repository.url
     env.GIT_CREDENTIALS_ID = config.repository.credentialId
     env.MECHEL_MAILING_LIST = windowsPath(config.mailingList ?: primarySource.substring(0, primarySource.lastIndexOf('\\') + 1) + 'mailing-list.json', 'mailingList')
+    for (def section : ['locking', 'plugins', 'draftDispatch']) {
+        if (config.containsKey(section) && !(config[section] instanceof Map)) {
+            error("В ${section} нужен JSON-объект.")
+        }
+    }
+    def locking = config.locking ?: [:]
+    def sessionCode = locking.containsKey('sessionPermissionCode') ? locking.sessionPermissionCode : '789789789'
+    if (!(sessionCode instanceof String) || !(sessionCode ==~ /[A-Za-z0-9]{1,32}/)) {
+        error('В locking.sessionPermissionCode нужна строка из 1–32 латинских букв или цифр.')
+    }
+    env.MECHEL_SESSION_PERMISSION_CODE = sessionCode
+    def plugins = config.plugins ?: [:]
+    env.MECHEL_DEVELOP_EPF = configuredFile(plugins.developMaintenance ?: 'fm_develop.epf', env.MECHEL_PLUGINS_DIR, 'plugins.developMaintenance')
+    env.MECHEL_DRAFT_EPF = configuredFile(plugins.draftMaintenance ?: 'fm_draft.epf', env.MECHEL_PLUGINS_DIR, 'plugins.draftMaintenance')
+    env.MECHEL_TOOLKIT_EPF = configuredFile(plugins.toolkitSetup ?: 'НастроитьInfostartToolkit.epf', env.MECHEL_PLUGINS_DIR, 'plugins.toolkitSetup')
+    env.MECHEL_TOOLKIT_CFE = configuredFile(plugins.toolkitExtension ?: 'InfostartToolkitCORP.cfe', env.MECHEL_PLUGINS_DIR, 'plugins.toolkitExtension')
+    env.MECHEL_YAXUNIT_CFE = configuredFile(plugins.yaxunitExtension ?: 'YAxUnit.cfe', env.MECHEL_PLUGINS_DIR, 'plugins.yaxunitExtension')
+    env.MECHEL_MAIL_GROUP = config.mailGroup ?: 'dev'
     return config
 }
 
@@ -310,7 +344,7 @@ def archiveDraft(String action, String credentialId) {
     if (!credentialId) {
         error('Выберите Secret Text с правами на бэкап в TOKEN.')
     }
-    def title = action == 'check' ? 'Проверить настройки архивирования' : 'Дождаться готовности бэкапа в оркестраторе'
+    def title = action == 'check' ? 'Проверить настройки архивирования через оркестратор' : 'Создать заявку на бэкап и дождаться готовности в оркестраторе'
     withCredentials([string(credentialsId: credentialId, variable: 'MECHEL_API_TOKEN')]) {
         oneScript(title, env.MECHEL_BACKUP_SCRIPT, action)
     }
@@ -395,13 +429,11 @@ def planNightly(boolean needIbcmd = false) {
         oneScript('Найти установленную платформу 1С', env.MECHEL_PREPARE_SCRIPT, 'plan', true)
     }
     def plan = readJSON text: output.trim(), returnPojo: true
-    if (!plan.client || (needIbcmd && !plan.ibcmd)
-        || !(plan.sessionCode ==~ /[0-9a-f]{32}/) || !(plan.bundleId ==~ /[0-9a-f]{32}/)) {
+    if (!plan.client || (needIbcmd && !plan.ibcmd) || !(plan.bundleId ==~ /[0-9a-f]{32}/)) {
         error('Скрипт подготовки не вернул платформу и идентификаторы запуска.')
     }
     env.MECHEL_1C_EXE = plan.client
     env.MECHEL_IBCMD_EXE = plan.ibcmd
-    env.MECHEL_SESSION_PERMISSION_CODE = plan.sessionCode
     info("Платформа 1С: ${env.MECHEL_1C_EXE}.")
     return plan.bundleId
 }
@@ -645,7 +677,7 @@ def finishNightly(String tokenId = '', boolean detailed = false, String unlockAc
             dir(env.MECHEL_RUN_DIR) {
                 catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'Не удалось удалить локальные копии файлов') {
                     bat label: 'Удалить локальные файлы текущей сборки', script: '''@echo off
-for %%F in (1Cv8.cf Mechel.cfe fm_release_draft.epf draft-backup.sql) do (
+for %%F in (1Cv8.cf Mechel.cfe fm_release_draft.epf) do (
     if exist "%%F" del /f /q "%%F"
     if exist "%%F" exit /b 1
 )
@@ -663,6 +695,6 @@ for %%F in (1Cv8.cf Mechel.cfe fm_release_draft.epf draft-backup.sql) do (
             }
         }
     }
-    notifyResult('dev', currentBuild.description ?: '')
+    notifyResult(env.MECHEL_MAIL_GROUP ?: 'dev', currentBuild.description ?: '')
     removeSettingsSnapshot()
 }

@@ -138,6 +138,12 @@ def verify_cleanup(run, script, context, partial, completed, share):
     assert all(path.exists() for path in to_delete + to_keep), report
     assert "старше 7 суток" in report and "14 суток" in report and "3 суток" in report, report
     assert "Пропущена ссылка" in report
+    custom_settings = share.parent / "cleanup-settings.json"
+    settings = json.loads(Path(context["MECHEL_SETTINGS_FILE"]).read_text(encoding="utf-8"))
+    settings["cleanup"] = {"workArtifactsDays": 5, "failedBundlesDays": 9}
+    custom_settings.write_text(json.dumps(settings), encoding="utf-8")
+    custom_report = run(script, "cleanup-report", context | {"MECHEL_SETTINGS_FILE": str(custom_settings)})
+    assert "старше 5 суток" in custom_report and "прошло 9 суток с ошибки" in custom_report, custom_report
     run(script, "cleanup-apply", context)
     assert all(not path.exists() for path in to_delete), [path for path in to_delete if path.exists()]
     assert all(path.exists() for path in to_keep)
@@ -223,6 +229,18 @@ def verify_locks(run, scripts):
             run(script, "lock", wrong_code)
             assert posts[2:] == ["SetInfobaseBlock"]
             assert block["SessionStartPermissionCode"] == "changed-fixture-code"
+            next_build = context | {"BUILD_NUMBER": "43", "MECHEL_TARGET_GUARDED": "true"}
+            start = len(posts)
+            run(script, "lock-and-kick", next_build | {"MECHEL_REQUIRE_OWN_LOCK": "true"}, success=False)
+            assert len(posts) == start
+            takeover = run(script, "lock-and-kick", next_build)
+            assert "Переназначаем блокировку" in takeover
+            assert posts[start:] == ["SetInfobaseBlock", "KillAllSessionsAndConnections"]
+            assert block["SessionStartPermissionCode"] == code
+            run(script, "unlock-with-jobs", resumed, success=False)
+            run(script, "unlock-with-jobs", next_build)
+            assert block["SessionsLockEnabled"].lower() == "false"
+            run(script, "lock-and-kick", context | {"MECHEL_TARGET_GUARDED": "true"}, success=True)
             run(script, "unlock", resumed)
             assert block["SessionsLockEnabled"].lower() == "false"
             assert block["LockScheduledJobs"].lower() == "true"
@@ -337,6 +355,53 @@ def verify_backup(run, scripts, agent):
     print("PASS draft backup: allowlist, one POST, polling 0/1, resume, lost response and masking")
 
 
+def verify_work_report(run, scripts, agent):
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=agent, check=True, capture_output=True, encoding="utf-8").stdout.strip()
+
+    git("init", "-q", "-b", "develop")
+    git("config", "user.name", "Автор")
+    git("config", "user.email", "author@example.test")
+    git("commit", "-q", "--allow-empty", "-m", "Начало")
+    baseline = git("rev-parse", "HEAD")
+    git("switch", "-q", "-c", "feature")
+    (agent / "feature.txt").write_text("work", encoding="utf-8")
+    git("add", "feature.txt")
+    git("commit", "-qm", "Работа внутри ветки")
+    git("switch", "-q", "develop")
+    title = 'Согласовать "Договор" & проверить сумму'
+    git("merge", "--no-ff", "feature", "-m", "Merge branch 'feature' into 'develop'",
+        "-m", f"{title}\n\ne1cib/data/Work\nhttps://example.test/mr/124\nCo-authored-by: Соавтор <coauthor@example.test>")
+    merged = git("rev-parse", "HEAD")
+    git("commit", "-q", "--allow-empty", "-m", "Прямой коммит в develop")
+    message = agent / "direct-message.txt"
+    message.write_text("Еще один прямой коммит\n\n" + "Описание изменения\n" * 10000, encoding="utf-8")
+    git("commit", "-q", "--allow-empty", "-F", str(message))
+    git("revert", "--no-edit", "-m", "1", merged)
+    head = git("rev-parse", "HEAD")
+    expected = [
+        {"title": '**Работа отменена: Revert "Merge branch \'feature\' into \'develop\'"**',
+         "sppr": "", "author": "Автор", "gitlab": ""},
+        {"title": f"**{title}**", "sppr": "e1cib/data/Work", "author": "Соавтор", "gitlab": "https://example.test/mr/124"},
+    ]
+    report = agent / "reports & archived %" / "commits.json"
+    script = scripts / "ПодготовитьСообщениеОСборке.os"
+    context = {"MECHEL_ERP_COMMIT": head, "MECHEL_REPORT_BASELINE": baseline, "MECHEL_REPORT_FILE": str(report)}
+    run(script, "", context)
+    actual = json.loads(report.read_text(encoding="utf-8"))
+    assert actual == expected, actual
+    old_report = report.read_bytes()
+    run(script, "", context | {"MECHEL_REPORT_BASELINE": "a" * 40}, success=False)
+    assert report.read_bytes() == old_report
+    first_date = str(int(time.time()) - 3600)
+    run(script, "", context | {"MECHEL_REPORT_BASELINE": "", "MECHEL_REPORT_SINCE": first_date})
+    assert json.loads(report.read_text(encoding="utf-8")) == expected
+    run(script, "", context | {"MECHEL_REPORT_BASELINE": head})
+    assert json.loads(report.read_text(encoding="utf-8")) == []
+    assert sorted(path.name for path in report.parent.iterdir()) == ["commits.json"]
+    print("PASS work report: legacy JSON, merge and revert, quoting, initial and empty range, previous report preserved")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--oscript", default="oscript")
@@ -356,6 +421,7 @@ def main():
         shutil.copy2(base / "Скрипты" / "ПодготовкаИБ" / "БлокировкаИБ.os", scripts)
         shutil.copy2(base / "Скрипты" / "НочнаяСборкаERP" / "ПодготовитьФайлыОбновления.os", scripts)
         shutil.copy2(base / "Скрипты" / "НочнаяСборкаERP" / "АрхивироватьДрафт.os", scripts)
+        shutil.copy2(base / "Скрипты" / "НочнаяСборкаERP" / "ПодготовитьСообщениеОСборке.os", scripts)
         snapshot = agent / "settings snapshot"
         snapshot.mkdir()
         system_config = f"lib.system = {args.library_root.resolve()}\n" if args.library_root else ""
@@ -379,6 +445,7 @@ def main():
         verify_bundles(run, scripts, agent)
         verify_locks(run, scripts)
         verify_backup(run, scripts, agent)
+        verify_work_report(run, scripts, agent)
 
 
 if __name__ == "__main__":

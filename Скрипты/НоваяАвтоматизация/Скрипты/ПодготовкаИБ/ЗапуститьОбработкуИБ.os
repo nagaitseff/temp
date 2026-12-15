@@ -134,8 +134,7 @@
 		Задание.Действие = "install-extension";
 		Задание.ФайлРасширения = Расширение.Путь;
 		Задание.Вставить("ИмяРасширения", Расширение.Имя);
-		Если Действие = "install-extension"
-			И ПолучитьПеременнуюСреды("MECHEL_SKIP_EXTRA_EXTENSION_APPLICABILITY") = "true" Тогда
+		Если Действие = "install-yaxunit" Или ПолучитьПеременнуюСреды("MECHEL_SKIP_EXTRA_EXTENSION_APPLICABILITY") = "true" Тогда
 			Задание.Действие = "install-extension-without-check";
 		КонецЕсли;
 	ИначеЕсли Действие = "toolkit-roles" Тогда

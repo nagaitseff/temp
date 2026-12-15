@@ -5,6 +5,9 @@
     "url": "https://ukm-web/ad/IT/IT_TechAdmin/hs/",
     "transport": "winhttp"
   },
+  "locking": {
+    "sessionPermissionCode": "789789789"
+  },
   "runtime": {
     "oneScriptRoot": "C:\\OneScript_2",
     "platformRoot": "C:\\Program Files\\1cv8"
@@ -13,7 +16,27 @@
     "url": "http://UKM-SAPP115/mechel/erp.git",
     "credentialId": "JenkinsReader"
   },
+  "plugins": {
+    "developMaintenance": "fm_develop.epf",
+    "draftMaintenance": "fm_draft.epf",
+    "toolkitSetup": "НастроитьInfostartToolkit.epf",
+    "toolkitExtension": "InfostartToolkitCORP.cfe",
+    "yaxunitExtension": "YAxUnit.cfe",
+    "yaxunitSmokeConfig": "yaxunit_smoke.json"
+  },
+  "mailGroup": "dev",
+  "draftDispatch": {
+    "delayMinutes": 3
+  },
+  "cleanup": {
+    "workArtifactsDays": 7,
+    "failedBundlesDays": 14
+  },
   "nightly": {
+    "workReport": {
+      "enabled": true,
+      "file": "\\\\ukm-sapp108\\artifacts\\origin\\develop\\commits.json"
+    },
     "target": "UKM-SAPP124:6541|ERP_UNION_NIGHTLY",
     "restoreSource": "UKM-SAPP163:1541|ERP_YKUZ",
     "mtTarget": "UKM-SAPP124:7541|ERP_MT_DEVELOP"

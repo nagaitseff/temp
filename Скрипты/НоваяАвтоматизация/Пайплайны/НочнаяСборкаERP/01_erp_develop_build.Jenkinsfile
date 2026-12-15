@@ -1,6 +1,65 @@
 @Library('1c-utils') _
 
+import org.jenkinsci.plugins.workflow.steps.FlowInterruptedException
+
 def settings
+
+def publishWorkReport(Map settings) {
+    def report = settings.nightly.containsKey('workReport') ? settings.nightly.workReport : [:]
+    if (!(report instanceof Map) || (report.containsKey('enabled') && !(report.enabled instanceof Boolean))) {
+        error('В nightly.workReport нужен объект с флажком enabled (true или false).')
+    }
+    def enabled = report.enabled != false
+    def publish = enabled && env.MECHEL_ERP_COMMIT
+    def snapshot = env.MECHEL_RUN_DIR + '/work-report'
+    def range
+    dir(snapshot) {
+        deleteDir()
+        def previous = currentBuild.previousSuccessfulBuild?.number
+        if (previous) {
+            copyArtifacts projectName: env.JOB_NAME, selector: specific(previous.toString()),
+                filter: 'mechel-nightly/*/work-report/work-report-*.json', flatten: true, optional: true
+        }
+        if (fileExists('work-report-published.json')) {
+            def published = readJSON file: 'work-report-published.json', returnPojo: true
+            range = [baseline: published.commit, since: '']
+        } else if (fileExists('work-report-range.json')) {
+            range = readJSON file: 'work-report-range.json', returnPojo: true
+            if (!(range instanceof Map) || !(range.baseline instanceof String) || !(range.since instanceof String)) {
+                error('Не удалось прочитать сохраненный диапазон списка работ.')
+            }
+            mechelCi.info('Включаем изменения, пропущенные при прошлой публикации.')
+        }
+        if (!publish) {
+            mechelCi.info(enabled ? 'В этой сборке нет коммита ERP для списка работ.' : 'Публикация списка работ отключена в настройках.')
+            if (fileExists('work-report-published.json') || fileExists('work-report-range.json')) {
+                archiveArtifacts artifacts: "${snapshot}/work-report-*.json"
+            }
+        }
+    }
+    if (!publish) {
+        return
+    }
+    if (!range) {
+        def period = params.CHECK_TIME.trim().replaceAll(/^"|"$/, '').split(' ')
+        def secondsPerUnit = [hour: 3600, day: 86400, week: 604800][period[1].replaceFirst(/s$/, '')]
+        def since = currentBuild.startTimeInMillis.intdiv(1000L) - period[0].toInteger() * secondsPerUnit.longValue()
+        range = [baseline: env.MECHEL_REPORT_BASELINE ?: '', since: since.toString()]
+    }
+    writeJSON file: "${snapshot}/work-report-range.json", json: range
+    archiveArtifacts artifacts: "${snapshot}/work-report-range.json"
+    def destination = mechelCi.windowsPath(report.file ?: mechelCi.joinPath(settings.artifactsRoot, 'develop\\commits.json'), 'nightly.workReport.file')
+    if (!destination.startsWith('\\\\') || destination.tokenize('\\').size() < 3) {
+        error('В nightly.workReport.file укажите полный UNC-путь к файлу списка работ.')
+    }
+    dir('erp-source') {
+        withEnv(["MECHEL_REPORT_FILE=${destination}", "MECHEL_REPORT_BASELINE=${range.baseline}", "MECHEL_REPORT_SINCE=${range.since}"]) {
+            mechelCi.oneScript('Сформировать commits.json из истории develop', env.MECHEL_WORK_REPORT_SCRIPT)
+        }
+    }
+    writeJSON file: "${snapshot}/work-report-published.json", json: [commit: env.MECHEL_ERP_COMMIT]
+    archiveArtifacts artifacts: "${snapshot}/work-report-published.json"
+}
 
 def gitChanges(String sourcePath, String baseline, String lookback) {
     return withEnv(["MECHEL_GIT_PATH=${sourcePath}", "MECHEL_GIT_BASELINE=${baseline}", "MECHEL_GIT_LOOKBACK=${lookback}"]) {
@@ -13,6 +72,7 @@ if not "%MECHEL_GIT_BASELINE%"=="" (
     )
     git diff --name-only "%MECHEL_GIT_BASELINE%" HEAD -- "%MECHEL_GIT_PATH%"
     if errorlevel 1 exit /b 1
+    exit /b 0
 )
 git log -1 --format=%%H --since="%MECHEL_GIT_LOOKBACK%" HEAD -- "%MECHEL_GIT_PATH%"
 ''')
@@ -26,7 +86,7 @@ pipeline {
         skipDefaultCheckout()
         disableConcurrentBuilds()
         disableRestartFromStage()
-        copyArtifactPermission('02_erp_mt_develop_update,03_erp_trigger_release_drafts,04_erp_release_draft_update')
+        copyArtifactPermission('01_erp_develop_build,02_erp_mt_develop_update,03_erp_trigger_release_drafts,04_erp_release_draft_update')
     }
     parameters {
         string(name: 'LABEL', defaultValue: 'erp_nightly', description: 'Метка Windows-агента Jenkins.')
@@ -64,6 +124,7 @@ pipeline {
                     settings = mechelCi.loadSettings()
                     mechelCi.nightlyWorkspace(settings.nightly.target, params.ENABLE_LOG)
                     env.MECHEL_ERP_COMMIT = ''
+                    env.MECHEL_REPORT_BASELINE = ''
                     def options = ['CHECK_TIME', 'FORCE_BUILD', 'CREATE_CF', 'CREATE_EXT', 'LOAD_CF', 'LOAD_EXT',
                         'RESTORE_COPY', 'NEED_FIRST_MAINTENCE', 'SETUP_TOOLKIT', 'INSTALL_YAXUNIT', 'INSTALL_EXTRA_EXTENSION',
                         'EXTRA_EXTENSION_NAME', 'EXTRA_EXTENSION_PATH', 'SKIP_EXTRA_EXTENSION_APPLICABILITY',
@@ -78,11 +139,8 @@ pipeline {
                     env.MECHEL_SKIP_EXTRA_EXTENSION_APPLICABILITY = (params.SKIP_EXTRA_EXTENSION_APPLICABILITY == true).toString()
                     env.MECHEL_BUILD_SELECTION = 'none'
                     env.MECHEL_INSTALL_SELECTION = 'none'
-                    env.MECHEL_EPF_FILE = "${env.MECHEL_PLUGINS_DIR}\\fm_develop.epf"
-                    env.MECHEL_TOOLKIT_EPF = "${env.MECHEL_PLUGINS_DIR}\\НастроитьInfostartToolkit.epf"
-                    env.MECHEL_TOOLKIT_CFE = "${env.MECHEL_PLUGINS_DIR}\\InfostartToolkitCORP.cfe"
+                    env.MECHEL_EPF_FILE = env.MECHEL_DEVELOP_EPF
                     env.MECHEL_TOOLKIT_SKIP_MISSING_USERS = 'true'
-                    env.MECHEL_YAXUNIT_CFE = "${env.MECHEL_PLUGINS_DIR}\\YAxUnit.cfe"
                     if (params.INSTALL_EXTRA_EXTENSION) {
                         env.MECHEL_EXTENSION_NAME = params.EXTRA_EXTENSION_NAME?.trim() ?: ''
                         env.MECHEL_EXTENSION_FILE = params.EXTRA_EXTENSION_PATH?.trim() ?: ''
@@ -106,6 +164,7 @@ pipeline {
                     if (fileExists(revisionFile)) {
                         def revision = readJSON file: revisionFile, returnPojo: true
                         mechelCi.checkoutErp('develop', revision.commit)
+                        env.MECHEL_REPORT_BASELINE = revision.baseline ?: ''
                         env.MECHEL_BUILD_SELECTION = revision.build
                         env.MECHEL_INSTALL_SELECTION = revision.install
                     } else {
@@ -121,6 +180,7 @@ git config --local core.longpaths true
                                 userRemoteConfigs: [[url: env.MECHEL_GIT_URL, credentialsId: env.GIT_CREDENTIALS_ID]]])
                             env.MECHEL_ERP_COMMIT = checkoutResult.GIT_COMMIT
                             def baseline = checkoutResult.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: (env.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: '')
+                            env.MECHEL_REPORT_BASELINE = baseline
                             def hash = /(?:[0-9a-f]{40}|[0-9a-f]{64})/
                             if (!(env.MECHEL_ERP_COMMIT ==~ hash) || (baseline && !(baseline ==~ hash))) {
                                 error('Git не вернул корректный коммит для сборки develop.')
@@ -132,10 +192,12 @@ git config --local core.longpaths true
                             env.MECHEL_BUILD_SELECTION = mechelCi.fileSelection(cf, cfe)
                             env.MECHEL_INSTALL_SELECTION = mechelCi.fileSelection(cf && params.LOAD_CF, cfe && params.LOAD_EXT)
                         }
-                        writeJSON file: revisionFile, json: [commit: env.MECHEL_ERP_COMMIT,
+                        writeJSON file: revisionFile, json: [commit: env.MECHEL_ERP_COMMIT, baseline: env.MECHEL_REPORT_BASELINE,
                             build: env.MECHEL_BUILD_SELECTION, install: env.MECHEL_INSTALL_SELECTION]
                     }
-                    dir('erp-source') { env.MECHEL_SMOKE_CONFIG = pwd() + '/yaxunit_smoke.json' }
+                    dir('erp-source') {
+                        env.MECHEL_SMOKE_CONFIG = mechelCi.configuredFile(settings.plugins?.yaxunitSmokeConfig ?: 'yaxunit_smoke.json', pwd(), 'plugins.yaxunitSmokeConfig')
+                    }
                     mechelCi.info("Коммит ${env.MECHEL_ERP_COMMIT}. Сборка ${env.MECHEL_BUILD_SELECTION}, установка ${env.MECHEL_INSTALL_SELECTION}.")
                 }
             }
@@ -179,167 +241,171 @@ git config --local core.longpaths true
                 }
             }
         }
-        stage('Восстановление ночной базы') {
-            when { expression { params.RESTORE_COPY } }
-            options { timeout(time: 125, unit: 'MINUTES') }
-            steps { script {
-                mechelCi.checkpoint('restore') {
-                    dir(env.MECHEL_RUN_DIR) {
-                        mechelCi.restoreNightly(settings.nightly.restoreSource, params.TOKEN, params.ENTERPRISE_PASSWORD)
-                    }
-                }
-            } }
-        }
-        stage('Блокировка ночной базы и завершение сеансов') {
-            when { expression { !mechelCi.checkpointDone('ready-to-unlock') && (env.MECHEL_PREPARE_NIGHTLY == 'true' || params.RESTORE_COPY) } }
-            steps { script {
-                withEnv(["MECHEL_REQUIRE_OWN_LOCK=${mechelCi.checkpointDone('locked')}"]) {
-                    mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.ENABLE_LOG)
-                }
-                mechelCi.checkpoint('locked') {}
-            } }
-        }
-        stage('Сборка файлов CF и CFE') {
-            when { expression { env.MECHEL_BUILD_SELECTION != 'none' } }
+        stage('Работа с ночной базой') {
             steps {
                 script {
-                    mechelCi.buildSelectedFiles('из develop')
-                }
-            }
-            post {
-                unsuccessful {
-                    script {
-                        dir('erp-source') {
-                            catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'Ошибка очистки временных баз сборки') {
-                                mechelCi.oneScript('Удалить временные базы сборки', env.MECHEL_BUILD_SCRIPT, 'cleanup')
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        stage('Подготовка ночной базы') {
-            when { expression { env.MECHEL_PREPARE_NIGHTLY == 'true' } }
-            options { timeout(time: 165, unit: 'MINUTES') }
-            stages {
-                stage('Создание пользователей Разработчик и Аналитик') {
-                    when { expression { params.NEED_FIRST_MAINTENCE } }
-                    steps { script {
-                        mechelCi.checkpoint('users') { dir(env.MECHEL_RUN_DIR) {
-                            mechelCi.enterprise('run', 'Выполнить fm_develop.epf', 'fm-develop.log', params.ENTERPRISE_PASSWORD)
-                        } }
-                    } }
-                }
-                stage('Загрузка и применение основной конфигурации') {
-                    when { expression { env.MECHEL_INSTALL_SELECTION in ['cf', 'both'] } }
-                    steps { script {
-                        mechelCi.checkpoint('apply-cf') { dir(env.MECHEL_RUN_DIR) {
-                            mechelCi.enterprise('apply-cf', 'Загрузить и применить 1Cv8.cf', 'apply-cf.log', params.ENTERPRISE_PASSWORD)
-                        } }
-                    } }
-                }
-                stage('Загрузка и проверка расширения Mechel') {
-                    when { expression { env.MECHEL_INSTALL_SELECTION in ['cfe', 'both'] } }
-                    steps { script { mechelCi.applyMechel(params.ENTERPRISE_PASSWORD, true) } }
-                }
-                stage('Установка Infostart Toolkit') {
-                    when { expression { params.SETUP_TOOLKIT } }
-                    steps { script {
-                        mechelCi.checkpoint('toolkit') { dir(env.MECHEL_RUN_DIR) {
-                            mechelCi.enterprise('install-toolkit', 'Проверить наличие и установить Toolkit', 'install-toolkit.log', params.ENTERPRISE_PASSWORD)
-                        } }
-                    } }
-                }
-                stage('Установка YAxUnit') {
-                    when { expression { params.INSTALL_YAXUNIT } }
-                    steps { script {
-                        mechelCi.checkpoint('yaxunit') { dir(env.MECHEL_RUN_DIR) {
-                            mechelCi.enterprise('install-yaxunit', 'Проверить и установить YAxUnit', 'install-yaxunit.log', params.ENTERPRISE_PASSWORD)
-                        } }
-                    } }
-                }
-                stage('Установка дополнительного расширения') {
-                    when { expression { params.INSTALL_EXTRA_EXTENSION } }
-                    steps { script {
-                        mechelCi.checkpoint('extension') { dir(env.MECHEL_RUN_DIR) {
-                            mechelCi.enterprise('install-extension', 'Установить дополнительное расширение', 'install-extension.log', params.ENTERPRISE_PASSWORD)
-                        } }
-                    } }
-                }
-                stage('Монопольное обновление ERP') {
-                    when { expression { env.MECHEL_RUN_UPDATE == 'true' } }
-                    steps { script {
-                        mechelCi.checkpoint('update') { dir(env.MECHEL_RUN_DIR) {
-                            mechelCi.enterprise('update', 'Запустить монопольное обновление', 'update-erp.log', params.ENTERPRISE_PASSWORD)
-                        } }
-                    } }
-                }
-                stage('Назначение прав Infostart Toolkit') {
-                    when { expression { params.SETUP_TOOLKIT } }
-                    steps { script {
-                        mechelCi.checkpoint('toolkit-roles') { dir(env.MECHEL_RUN_DIR) {
-                            mechelCi.enterprise('toolkit-roles', 'Назначить роль Toolkit', 'toolkit-roles.log', params.ENTERPRISE_PASSWORD)
-                        } }
-                    } }
-                }
-                stage('Дымовые тесты ERP') {
-                    when { expression { env.MECHEL_RUN_SMOKE == 'true' } }
-                    steps { script {
-                        mechelCi.checkpoint('smoke') { dir(env.MECHEL_RUN_DIR) {
-                            mechelCi.enterprise('smoke', 'Проверить ERP через YAxUnit', 'smoke.log', params.ENTERPRISE_PASSWORD)
-                        } }
-                    } }
-                }
-                stage('Синтаксическая проверка') {
-                    when { expression { params.START_SYNTAX_CHECK && env.MECHEL_INSTALL_SELECTION != 'none' } }
-                    steps { script {
-                        if (env.MECHEL_INSTALL_SELECTION in ['cf', 'both']) {
-                            mechelCi.checkpoint('syntax') { dir(env.MECHEL_RUN_DIR) { mechelCi.enterprise('syntax', 'Проверить основную конфигурацию', 'syntax.log', params.ENTERPRISE_PASSWORD) } }
-                        }
-                        if (env.MECHEL_INSTALL_SELECTION in ['cfe', 'both']) {
-                            mechelCi.checkpoint('syntax-cfe') { dir(env.MECHEL_RUN_DIR) { mechelCi.enterprise('syntax-cfe', 'Проверить расширение Mechel', 'syntax-mechel.log', params.ENTERPRISE_PASSWORD) } }
-                        }
-                    } }
-                }
-            }
-        }
-        stage('Публикация комплекта develop') {
-            options { timeout(time: 4, unit: 'HOURS') }
-            steps {
-                script {
-                    if (env.MECHEL_BUILD_SELECTION != 'none') {
-                        def publishedFile = "${env.MECHEL_RUN_DIR}/published-id.txt"
-                        if (!fileExists(publishedFile)) {
-                            def policy = (['mt'] + (params.UPDATE_DRAFT ? settings.drafts.collect { it.id } : [])).join(',')
-                            dir(env.MECHEL_RUN_DIR) {
-                                withEnv(["MECHEL_BUNDLE_POLICY=${policy}"]) {
-                                    mechelCi.oneScript('Опубликовать комплект этой сборки и файлы для разработчиков', env.MECHEL_PREPARE_SCRIPT, 'publish')
+                    lock(resource: mechelCi.targetResource(env.MECHEL_RESTORE_TARGET), variable: 'MECHEL_TARGET_LOCK') {
+                        if (params.RESTORE_COPY) {
+                            stage('Восстановление ночной базы') {
+                                timeout(time: 125, unit: 'MINUTES') {
+                                    mechelCi.checkpoint('restore') {
+                                        dir(env.MECHEL_RUN_DIR) {
+                                            mechelCi.restoreNightly(settings.nightly.restoreSource, params.TOKEN, params.ENTERPRISE_PASSWORD)
+                                        }
+                                    }
                                 }
                             }
-                            writeFile file: publishedFile, text: env.MECHEL_ARTIFACT_ID, encoding: 'UTF-8'
                         }
-                        env.MECHEL_ARTIFACT_ID = readFile(file: publishedFile, encoding: 'UTF-8').trim()
+                        if (!mechelCi.checkpointDone('ready-to-unlock') && (env.MECHEL_PREPARE_NIGHTLY == 'true' || params.RESTORE_COPY)) {
+                            stage('Блокировка ночной базы и завершение сеансов') {
+                                withEnv(["MECHEL_REQUIRE_OWN_LOCK=${mechelCi.checkpointDone('locked')}"]) {
+                                    mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.ENABLE_LOG)
+                                }
+                                mechelCi.checkpoint('locked') {}
+                            }
+                        }
+                        if (env.MECHEL_BUILD_SELECTION != 'none') {
+                            stage('Сборка файлов CF и CFE') {
+                                try {
+                                    mechelCi.buildSelectedFiles('из develop')
+                                } catch (Throwable failure) {
+                                    dir('erp-source') {
+                                        catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'Ошибка очистки временных баз сборки') {
+                                            mechelCi.oneScript('Удалить временные базы сборки', env.MECHEL_BUILD_SCRIPT, 'cleanup')
+                                        }
+                                    }
+                                    throw failure
+                                }
+                            }
+                        }
+                        if (env.MECHEL_PREPARE_NIGHTLY == 'true') {
+                            stage('Подготовка ночной базы') {
+                                timeout(time: 165, unit: 'MINUTES') {
+                                    if (params.NEED_FIRST_MAINTENCE) {
+                                        stage('Создание пользователей Разработчик и Аналитик') {
+                                            mechelCi.checkpoint('users') { dir(env.MECHEL_RUN_DIR) {
+                                                mechelCi.enterprise('run', 'Выполнить fm_develop.epf', 'fm-develop.log', params.ENTERPRISE_PASSWORD)
+                                            } }
+                                        }
+                                    }
+                                    if (env.MECHEL_INSTALL_SELECTION in ['cf', 'both']) {
+                                        stage('Загрузка и применение основной конфигурации') {
+                                            mechelCi.checkpoint('apply-cf') { dir(env.MECHEL_RUN_DIR) {
+                                                mechelCi.enterprise('apply-cf', 'Загрузить и применить 1Cv8.cf', 'apply-cf.log', params.ENTERPRISE_PASSWORD)
+                                            } }
+                                        }
+                                    }
+                                    if (env.MECHEL_INSTALL_SELECTION in ['cfe', 'both']) {
+                                        stage('Загрузка и проверка расширения Mechel') {
+                                            mechelCi.applyMechel(params.ENTERPRISE_PASSWORD, true)
+                                        }
+                                    }
+                                    if (params.SETUP_TOOLKIT) {
+                                        stage('Установка Infostart Toolkit') {
+                                            mechelCi.checkpoint('toolkit') { dir(env.MECHEL_RUN_DIR) {
+                                                mechelCi.enterprise('install-toolkit', 'Проверить наличие и установить Toolkit', 'install-toolkit.log', params.ENTERPRISE_PASSWORD)
+                                            } }
+                                        }
+                                    }
+                                    if (params.INSTALL_YAXUNIT) {
+                                        stage('Установка YAxUnit') {
+                                            mechelCi.checkpoint('yaxunit') { dir(env.MECHEL_RUN_DIR) {
+                                                mechelCi.enterprise('install-yaxunit', 'Установить YAxUnit без проверки применимости', 'install-yaxunit.log', params.ENTERPRISE_PASSWORD)
+                                            } }
+                                        }
+                                    }
+                                    if (params.INSTALL_EXTRA_EXTENSION) {
+                                        stage('Установка дополнительного расширения') {
+                                            mechelCi.checkpoint('extension') { dir(env.MECHEL_RUN_DIR) {
+                                                mechelCi.enterprise('install-extension', 'Установить дополнительное расширение', 'install-extension.log', params.ENTERPRISE_PASSWORD)
+                                            } }
+                                        }
+                                    }
+                                    if (env.MECHEL_RUN_UPDATE == 'true') {
+                                        stage('Монопольное обновление ERP') {
+                                            mechelCi.checkpoint('update') { dir(env.MECHEL_RUN_DIR) {
+                                                mechelCi.enterprise('update', 'Запустить монопольное обновление', 'update-erp.log', params.ENTERPRISE_PASSWORD)
+                                            } }
+                                        }
+                                    }
+                                    if (params.SETUP_TOOLKIT) {
+                                        stage('Назначение прав Infostart Toolkit') {
+                                            mechelCi.checkpoint('toolkit-roles') { dir(env.MECHEL_RUN_DIR) {
+                                                mechelCi.enterprise('toolkit-roles', 'Назначить роль Toolkit', 'toolkit-roles.log', params.ENTERPRISE_PASSWORD)
+                                            } }
+                                        }
+                                    }
+                                    if (env.MECHEL_RUN_SMOKE == 'true') {
+                                        stage('Дымовые тесты ERP') {
+                                            mechelCi.checkpoint('smoke') { dir(env.MECHEL_RUN_DIR) {
+                                                mechelCi.enterprise('smoke', 'Проверить ERP через YAxUnit', 'smoke.log', params.ENTERPRISE_PASSWORD)
+                                            } }
+                                        }
+                                    }
+                                    if (params.START_SYNTAX_CHECK && env.MECHEL_INSTALL_SELECTION != 'none') {
+                                        stage('Синтаксическая проверка') {
+                                            if (env.MECHEL_INSTALL_SELECTION in ['cf', 'both']) {
+                                                mechelCi.checkpoint('syntax') { dir(env.MECHEL_RUN_DIR) { mechelCi.enterprise('syntax', 'Проверить основную конфигурацию', 'syntax.log', params.ENTERPRISE_PASSWORD) } }
+                                            }
+                                            if (env.MECHEL_INSTALL_SELECTION in ['cfe', 'both']) {
+                                                mechelCi.checkpoint('syntax-cfe') { dir(env.MECHEL_RUN_DIR) { mechelCi.enterprise('syntax-cfe', 'Проверить расширение Mechel', 'syntax-mechel.log', params.ENTERPRISE_PASSWORD) } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        stage('Публикация комплекта develop') {
+                            timeout(time: 4, unit: 'HOURS') {
+                                if (env.MECHEL_BUILD_SELECTION != 'none') {
+                                    def publishedFile = "${env.MECHEL_RUN_DIR}/published-id.txt"
+                                    if (!fileExists(publishedFile)) {
+                                        def policy = (['mt'] + (params.UPDATE_DRAFT ? settings.drafts.collect { it.id } : [])).join(',')
+                                        dir(env.MECHEL_RUN_DIR) {
+                                            withEnv(["MECHEL_BUNDLE_POLICY=${policy}"]) {
+                                                mechelCi.oneScript('Опубликовать комплект этой сборки и файлы для разработчиков', env.MECHEL_PREPARE_SCRIPT, 'publish')
+                                            }
+                                        }
+                                        writeFile file: publishedFile, text: env.MECHEL_ARTIFACT_ID, encoding: 'UTF-8'
+                                    }
+                                    env.MECHEL_ARTIFACT_ID = readFile(file: publishedFile, encoding: 'UTF-8').trim()
+                                }
+                                dir(env.MECHEL_RUN_DIR) {
+                                    writeJSON file: 'nightly-build.json', json: [
+                                        version: 2, job: env.JOB_NAME, build: env.BUILD_NUMBER, commit: env.MECHEL_ERP_COMMIT ?: '',
+                                        mtTarget: settings.nightly.mtTarget, drafts: settings.drafts,
+                                        bundle: env.MECHEL_BUILD_SELECTION == 'none' ? '' : env.MECHEL_ARTIFACT_ID,
+                                        selection: env.MECHEL_BUILD_SELECTION, updateDraft: params.UPDATE_DRAFT,
+                                        draftMaintenance: params.DRAFT_FIRST_MAINTENANCE, detailed: params.ENABLE_LOG
+                                    ]
+                                }
+                                mechelCi.archiveNightlyManifest()
+                            }
+                        }
+                        stage('Завершение ночной сборки') {
+                            mechelCi.checkpoint('ready-to-unlock') {}
+                            if (mechelCi.checkpointDone('locked')) {
+                                mechelCi.lock('unlock-with-jobs', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.ENABLE_LOG)
+                            }
+                            mechelCi.checkpoint('complete') {}
+                        }
                     }
-                    dir(env.MECHEL_RUN_DIR) {
-                        writeJSON file: 'nightly-build.json', json: [
-                            version: 2, job: env.JOB_NAME, build: env.BUILD_NUMBER, commit: env.MECHEL_ERP_COMMIT ?: '',
-                            mtTarget: settings.nightly.mtTarget, drafts: settings.drafts,
-                            bundle: env.MECHEL_BUILD_SELECTION == 'none' ? '' : env.MECHEL_ARTIFACT_ID,
-                            selection: env.MECHEL_BUILD_SELECTION, updateDraft: params.UPDATE_DRAFT,
-                            draftMaintenance: params.DRAFT_FIRST_MAINTENANCE, detailed: params.ENABLE_LOG
-                        ]
-                    }
-                    mechelCi.archiveNightlyManifest()
                 }
             }
         }
-        stage('Завершение ночной сборки') {
+        stage('Подготовка списка работ develop') {
             steps { script {
-                mechelCi.checkpoint('ready-to-unlock') {}
-                if (mechelCi.checkpointDone('locked')) {
-                    mechelCi.lock('unlock-with-jobs', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.ENABLE_LOG)
+                catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE', catchInterruptions: false,
+                    message: 'Не удалось опубликовать список работ. Сборки МТ и драфтов используют отдельный манифест.') {
+                    try {
+                        timeout(time: 5, unit: 'MINUTES') { publishWorkReport(settings) }
+                    } catch (FlowInterruptedException interruption) {
+                        if (interruption.isActualInterruption()) {
+                            throw interruption
+                        }
+                        error('Истекли 5 минут на подготовку списка работ. Проверьте доступ агента к пути nightly.workReport.file.')
+                    }
                 }
-                mechelCi.checkpoint('complete') {}
             } }
         }
     }

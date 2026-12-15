@@ -1,6 +1,7 @@
 @Library('1c-utils') _
 
 def targets = []
+def delayMinutes = 3
 
 pipeline {
     agent { label params.LABEL }
@@ -8,7 +9,7 @@ pipeline {
         skipDefaultCheckout()
         disableConcurrentBuilds()
         disableRestartFromStage()
-        timeout(time: 1, unit: 'HOURS')
+        timeout(time: 8, unit: 'HOURS')
         copyArtifactPermission('04_erp_release_draft_update')
     }
     triggers {
@@ -33,6 +34,11 @@ pipeline {
                         if (bundle.selection != 'none' && bundle.updateDraft) {
                             targets = bundle.version == 2 ? bundle.drafts : mechelCi.legacyDraftTargets(bundle, settings.drafts)
                         }
+                        def dispatch = settings.draftDispatch ?: [:]
+                        delayMinutes = dispatch.containsKey('delayMinutes') ? dispatch.delayMinutes : 3
+                        if (!(delayMinutes instanceof Integer) || delayMinutes < 0 || delayMinutes > 60) {
+                            error('В draftDispatch.delayMinutes укажите целое число от 0 до 60.')
+                        }
                         currentBuild.description = "Комплект develop #${bundle.build}, ${bundle.selection}"
                     }
                     mechelCi.archiveNightlyManifest()
@@ -48,9 +54,9 @@ pipeline {
                 script {
                     targets.eachWithIndex { target, index ->
                         def base = target.name
-                        if (index > 0) {
-                            mechelCi.info("Пауза 5 минут перед постановкой ${base} в очередь.")
-                            sleep time: 5, unit: 'MINUTES'
+                        if (index > 0 && delayMinutes > 0) {
+                            mechelCi.info("Пауза ${delayMinutes} мин. перед постановкой ${base} в очередь.")
+                            sleep time: delayMinutes, unit: 'MINUTES'
                         }
                         mechelCi.info("Постановка ${base} в очередь по манифесту сборки #${env.BUILD_NUMBER}.")
                         build job: '04_erp_release_draft_update', wait: false, parameters: [
@@ -72,7 +78,7 @@ pipeline {
     post {
         cleanup {
             script {
-                mechelCi.notifyResult('dev', currentBuild.description ?: '')
+                mechelCi.notifyResult(env.MECHEL_MAIL_GROUP ?: 'dev', currentBuild.description ?: '')
                 mechelCi.removeSettingsSnapshot()
             }
         }

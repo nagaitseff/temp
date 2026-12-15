@@ -40,7 +40,7 @@ pipeline {
             }
         }
         failure {
-            script { mechelCi.notifyResult('dev', currentBuild.description ?: 'Ошибка очистки артефактов ERP') }
+            script { mechelCi.notifyResult(env.MECHEL_MAIL_GROUP ?: 'dev', currentBuild.description ?: 'Ошибка очистки артефактов ERP') }
         }
         cleanup {
             script { mechelCi.removeSettingsSnapshot() }
