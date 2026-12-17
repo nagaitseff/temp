@@ -15,11 +15,8 @@ def publishWorkReport(Map settings) {
     def range
     dir(snapshot) {
         deleteDir()
-        def previous = currentBuild.previousSuccessfulBuild?.number
-        if (previous) {
-            copyArtifacts projectName: env.JOB_NAME, selector: specific(previous.toString()),
-                filter: 'mechel-nightly/*/work-report/work-report-*.json', flatten: true, optional: true
-        }
+        copyArtifacts projectName: env.JOB_NAME, selector: specific('lastSuccessfulBuild'),
+            filter: 'mechel-nightly/*/work-report/work-report-*.json', flatten: true, optional: true
         if (fileExists('work-report-published.json')) {
             def published = readJSON file: 'work-report-published.json', returnPojo: true
             range = [baseline: published.commit, since: '']
@@ -138,10 +135,10 @@ pipeline {
 12/19 Установка дополнительного расширения
 13/19 Монопольное обновление ERP
 14/19 Назначение прав Infostart Toolkit
-15/19 Дымовые тесты ERP
-16/19 Синтаксическая проверка
-17/19 Публикация комплекта develop
-18/19 Завершение ночной сборки
+15/19 Синтаксическая проверка
+16/19 Публикация комплекта develop
+17/19 Снятие блокировки ночной базы
+18/19 Дымовые тесты ERP
 19/19 Подготовка списка работ develop'''
                 script {
                     settings = mechelCi.loadSettings()
@@ -159,6 +156,20 @@ pipeline {
                         options: options.collectEntries { name -> [(name): params[name]] }]
                     env.MECHEL_RUN_DIR = mechelCi.openCheckpoint('mechel-nightly', params.RESUME_BUILD, plan)
                     dir(env.MECHEL_RUN_DIR) { env.MECHEL_CONFIG_DIR = pwd() }
+                    env.MECHEL_PREVIOUS_DEVELOP_COMMIT = ''
+                    dir("${env.MECHEL_RUN_DIR}/previous-nightly") {
+                        deleteDir()
+                        copyArtifacts projectName: env.JOB_NAME, selector: specific('lastSuccessfulBuild'),
+                            filter: 'mechel-nightly/*/nightly-build.json,mechel-nightly/*/accepted-develop-commit.txt',
+                            flatten: true, optional: true
+                        if (fileExists('accepted-develop-commit.txt')) {
+                            env.MECHEL_PREVIOUS_DEVELOP_COMMIT = readFile(file: 'accepted-develop-commit.txt', encoding: 'UTF-8').trim()
+                        } else if (fileExists('nightly-build.json')) {
+                            def previous = readJSON file: 'nightly-build.json', returnPojo: true
+                            def previousCommit = previous.containsKey('developCommit') ? previous.developCommit : previous.commit
+                            env.MECHEL_PREVIOUS_DEVELOP_COMMIT = previousCommit ?: ''
+                        }
+                    }
                     env.MECHEL_KEEP_BUILD_FILES = 'true'
                     env.MECHEL_SKIP_EXTRA_EXTENSION_APPLICABILITY = (params.SKIP_EXTRA_EXTENSION_APPLICABILITY == true).toString()
                     env.MECHEL_BUILD_SELECTION = 'none'
@@ -229,7 +240,8 @@ git config --local core.longpaths true
                                 error('Git не вернул корректный коммит develop.')
                             }
                             if (buildRequested) {
-                                def baseline = checkoutResult.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: (env.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: '')
+                                def baseline = env.MECHEL_PREVIOUS_DEVELOP_COMMIT ?:
+                                    checkoutResult.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: env.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: ''
                                 if (baseline && !(baseline ==~ hash)) {
                                     error('Git не вернул корректный коммит предыдущей сборки develop.')
                                 }
@@ -451,29 +463,7 @@ git config --local core.longpaths true
                             }
                         }
 
-                        stage('15/19 Дымовые тесты ERP') {
-                            when { expression { params.START_SMOKE_TESTS } }
-                            steps {
-                                script {
-                                    mechelCi.checkpoint('smoke') {
-                                        def resultsPath = 'erp-source/allure/smoke'
-                                        def resultsDirectory
-                                        dir(resultsPath) {
-                                            deleteDir()
-                                            resultsDirectory = pwd()
-                                        }
-                                        env.MECHEL_SMOKE_RESULTS = resultsPath
-                                        dir(env.MECHEL_RUN_DIR) {
-                                            withEnv(["MECHEL_SMOKE_ALLURE_DIR=${resultsDirectory}"]) {
-                                                mechelCi.enterprise('smoke', 'Проверить ERP через YAxUnit', 'smoke.log', params.ENTERPRISE_PASSWORD)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        stage('16/19 Синтаксическая проверка') {
+                        stage('15/19 Синтаксическая проверка') {
                             when { expression { params.START_SYNTAX_CHECK && env.MECHEL_INSTALL_SELECTION != 'none' } }
                             steps {
                                 script {
@@ -489,7 +479,7 @@ git config --local core.longpaths true
                     }
                 }
 
-                stage('17/19 Публикация комплекта develop') {
+                stage('16/19 Публикация комплекта develop') {
                     options {
                         timeout(time: 4, unit: 'HOURS')
                     }
@@ -518,6 +508,7 @@ git config --local core.longpaths true
                             dir(env.MECHEL_RUN_DIR) {
                                 writeJSON file: 'nightly-build.json', json: [
                                     version: manifestVersion, job: env.JOB_NAME, build: env.BUILD_NUMBER, commit: env.MECHEL_ERP_COMMIT ?: '',
+                                    developCommit: env.MECHEL_PREVIOUS_DEVELOP_COMMIT,
                                     mtTarget: settings.nightly.mtTarget, drafts: settings.drafts,
                                     bundle: publishBundle ? env.MECHEL_ARTIFACT_ID : '',
                                     draftSelection: manifestVersion == 3 && params.UPDATE_DRAFT ? 'both' : 'none',
@@ -530,13 +521,61 @@ git config --local core.longpaths true
                     }
                 }
 
-                stage('18/19 Завершение ночной сборки') {
+                stage('17/19 Снятие блокировки ночной базы') {
                     steps {
                         script {
                             mechelCi.checkpoint('ready-to-unlock') {}
                             if (mechelCi.checkpointDone('locked')) {
-                                mechelCi.lock('unlock-with-jobs', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.ENABLE_LOG)
+                                mechelCi.checkpoint('nightly-unlocked') {
+                                    mechelCi.lock('unlock-with-jobs', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.ENABLE_LOG)
+                                }
                             }
+                        }
+                    }
+                }
+
+                stage('18/19 Дымовые тесты ERP') {
+                    when { expression { params.START_SMOKE_TESTS } }
+                    steps {
+                        script {
+                            def smokeCompleted = false
+                            catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE', catchInterruptions: false,
+                                message: 'Дымовые тесты завершились с ошибкой. Сборка продолжается. Подробности в Allure и smoke-yaxunit.log.') {
+                                try {
+                                    timeout(time: 165, unit: 'MINUTES') {
+                                        mechelCi.checkpoint('smoke') {
+                                            def resultsPath = 'erp-source/allure/smoke'
+                                            def resultsDirectory
+                                            dir(resultsPath) {
+                                                deleteDir()
+                                                resultsDirectory = pwd()
+                                            }
+                                            env.MECHEL_SMOKE_RESULTS = resultsPath
+                                            dir(env.MECHEL_RUN_DIR) {
+                                                withEnv(["MECHEL_SMOKE_ALLURE_DIR=${resultsDirectory}"]) {
+                                                    mechelCi.enterprise('smoke', 'Проверить ERP через YAxUnit', 'smoke.log', params.ENTERPRISE_PASSWORD)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    smokeCompleted = true
+                                } catch (FlowInterruptedException interruption) {
+                                    if (interruption.isActualInterruption()) {
+                                        throw interruption
+                                    }
+                                    error('Дымовые тесты не завершились за 165 минут.')
+                                }
+                            }
+                            env.MECHEL_SMOKE_WARNING = (!smokeCompleted).toString()
+                        }
+                    }
+                }
+
+            }
+            post {
+                cleanup {
+                    script {
+                        if (currentBuild.currentResult in ['SUCCESS', 'UNSTABLE']) {
                             mechelCi.checkpoint('complete') {}
                         }
                     }
@@ -545,8 +584,8 @@ git config --local core.longpaths true
         }
         stage('19/19 Подготовка списка работ develop') {
             steps { script {
-                catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE', catchInterruptions: false,
-                    message: 'Не удалось опубликовать список работ. Сборки МТ и драфтов используют отдельный манифест.') {
+                catchError(buildResult: 'UNSTABLE', stageResult: 'UNSTABLE', catchInterruptions: false,
+                    message: 'Не удалось опубликовать список работ. Сборки МТ и драфтов не будут запущены автоматически.') {
                     try {
                         timeout(time: 5, unit: 'MINUTES') { publishWorkReport(settings) }
                     } catch (FlowInterruptedException interruption) {
@@ -564,12 +603,29 @@ git config --local core.longpaths true
             script {
                 def resultsPath = env.MECHEL_SMOKE_RESULTS
                 if (resultsPath) {
-                    if (findFiles(glob: "${resultsPath}/*-result.json").length > 0) {
-                        catchError(buildResult: 'SUCCESS', catchInterruptions: false, message: 'Не удалось сформировать отчет Allure') {
+                    def resultsCount = findFiles(glob: "${resultsPath}/**/*-result.json").length
+                    if (resultsCount > 0) {
+                        mechelCi.info("Для отчета Allure найдено ${resultsCount} результатов в ${resultsPath}.")
+                        def resultBeforeAllure = currentBuild.currentResult
+                        def reportPublished = false
+                        def resultsArchived = false
+                        catchError(buildResult: 'UNSTABLE', stageResult: 'UNSTABLE', catchInterruptions: false,
+                            message: 'Не удалось сформировать отчет Allure') {
                             allure jdk: '', report: 'erp-source/allure/report', reportBuildPolicy: 'ALWAYS',
                                 results: [[path: resultsPath]]
+                            reportPublished = true
+                            mechelCi.info('Отчет Allure сформирован.')
                         }
-                        archiveArtifacts artifacts: "${resultsPath}/**"
+                        catchError(buildResult: 'UNSTABLE', stageResult: 'UNSTABLE', catchInterruptions: false,
+                            message: 'Не удалось сохранить исходные результаты Allure') {
+                            archiveArtifacts artifacts: "${resultsPath}/**"
+                            resultsArchived = true
+                        }
+                        // Некоторые версии Allure сами выставляют UNSTABLE по результатам тестов.
+                        if (reportPublished && resultsArchived && resultBeforeAllure == 'SUCCESS' &&
+                            currentBuild.currentResult == 'UNSTABLE') {
+                            env.MECHEL_SMOKE_REPORT_WARNING = 'true'
+                        }
                     } else {
                         mechelCi.info("В ${resultsPath} нет результатов YAxUnit для отчета Allure.")
                     }
@@ -578,19 +634,45 @@ git config --local core.longpaths true
         }
         unsuccessful {
             script {
-                if (env.MECHEL_KEEP_BUILD_FILES == 'true') {
+                if (env.MECHEL_KEEP_BUILD_FILES == 'true' && !mechelCi.checkpointDone('complete')) {
                     mechelCi.info("Для продолжения укажите RESUME_BUILD=${env.MECHEL_LOCK_BUILD_NUMBER} на том же агенте.")
                 }
             }
         }
         cleanup {
             script {
+                def smokeOnlyWarning = false
                 try {
                     if (env.MECHEL_WORK_FILES_ID && mechelCi.checkpointDone('complete')) {
                         mechelCi.removeNightlyWorkFiles()
                     }
+                    if (currentBuild.currentResult == 'SUCCESS' && env.MECHEL_SMOKE_WARNING == 'true') {
+                        currentBuild.result = 'UNSTABLE'
+                        smokeOnlyWarning = true
+                    } else {
+                        smokeOnlyWarning = env.MECHEL_SMOKE_REPORT_WARNING == 'true'
+                    }
                 } finally {
                     mechelCi.finishNightly()
+                }
+                def complete = env.MECHEL_RUN_DIR && mechelCi.checkpointDone('complete')
+                if (complete && (currentBuild.currentResult == 'SUCCESS' ||
+                    (currentBuild.currentResult == 'UNSTABLE' && smokeOnlyWarning))) {
+                    def baseline = "${env.MECHEL_RUN_DIR}/accepted-develop-commit.txt"
+                    writeFile file: baseline, text: env.MECHEL_ERP_COMMIT ?: env.MECHEL_PREVIOUS_DEVELOP_COMMIT, encoding: 'UTF-8'
+                    archiveArtifacts artifacts: baseline
+                }
+                if (currentBuild.currentResult == 'UNSTABLE') {
+                    if (smokeOnlyWarning && complete) {
+                        mechelCi.info('Единственное предупреждение связано с результатом дымовых тестов. Запускаем МТ и диспетчер драфтов.')
+                        ['02_erp_mt_develop_update', '03_erp_trigger_release_drafts'].each { jobName ->
+                            build job: jobName, wait: false, parameters: [
+                                string(name: 'SOURCE_BUILD', value: env.BUILD_NUMBER)
+                            ]
+                        }
+                    } else {
+                        mechelCi.info('Есть предупреждение вне результата дымовых тестов. МТ и драфты автоматически не запускаются.')
+                    }
                 }
             }
         }

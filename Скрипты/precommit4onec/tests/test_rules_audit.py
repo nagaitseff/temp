@@ -1,5 +1,6 @@
 """Regressions found while auditing every built-in rule, including disabled ones."""
 from pathlib import Path
+import subprocess
 import unittest
 import test_bsl_scope as scope
 
@@ -26,18 +27,91 @@ class RulesAuditTests(unittest.TestCase):
         self.assertEqual(len(rules), 26)
         self.run_rules(rules)
 
-    def test_letter_replacement_preserves_case_scope_and_line_endings(self):
+    def test_letter_in_bsl_warns_without_changes_and_preserves_original_lines(self):
         protected = '&ИзменениеИКонтроль("Old")\r\nПроцедура Old()\r\n// защищ\u0451нный\r\nКонецПроцедуры\r\n'
         own = ('#Область Отч\u0451т\r\nПроцедура Мечел_П\u0451тр()\r\n'
                '    // \u0401лка\r\n    Имя = "квартал\u0451м";\r\nКонецПроцедуры\r\n#КонецОбласти\r\n')
         file = self.put(protected + own, 'cfe/Ext/CommonModules/Module/Ext/Module.bsl')
         before = file.read_bytes()
         result = self.run_rules(['ЗаменаБуквыСДвумяТочками'])
-        expected = own.replace('\u0451', 'е').replace('\u0401', 'Е')
-        self.assertEqual(file.read_bytes(), before[:-len(own.encode())] + expected.encode())
-        self.assertIn('выполнено 4 замен', result.stdout)
+        self.assertEqual(file.read_bytes(), before)
+        self.assertIn('Внимание:', result.stdout)
+        self.assertIn('коммит не блокируется', result.stdout)
+        self.assertIn(f'{file}:8:', result.stdout)
+        self.assertNotIn(f'{file}:3:', result.stdout)
+        report = (self.f.repo/'precommit4onec-report.html').read_text(encoding='utf-8-sig')
+        self.assertIn('entry warning',report)
+        self.assertIn('Что сделать',report)
+        self.assertNotIn('entry fixed',report)
         result = self.run_rules(['ЗаменаБуквыСДвумяТочками'])
-        self.assertNotIn('выполнено 4 замен', result.stdout)
+        self.assertEqual(file.read_bytes(),before)
+        self.assertIn('Внимание:',result.stdout)
+
+    def test_letter_in_vendor_bsl_warns_only_for_owned_methods(self):
+        text = ('Процедура Вендор()\r\n// Ёлка вендора\r\nКонецПроцедуры\r\n'
+                'Процедура Мечел_Наш()\r\n// учёт\r\nКонецПроцедуры\r\n')
+        file = self.put(text,'cf/CommonModules/Vendor/Ext/Module.bsl')
+        before = file.read_bytes()
+        result = self.run_rules(['ЗаменаБуквыСДвумяТочками'])
+        self.assertEqual(file.read_bytes(),before)
+        self.assertIn(f'{file}:5:6:',result.stdout)
+        self.assertNotIn(f'{file}:2:',result.stdout)
+
+    def test_letter_bsl_warning_does_not_block_precommit_and_clears_when_fixed(self):
+        file = self.put('Процедура Наш()\r\n// учёт Ёлка\r\nКонецПроцедуры\r\n')
+        self.f.ok(subprocess.run(['git','-c','core.fsmonitor=false','init','-q',str(self.f.repo)],capture_output=True))
+        for key,value in [('core.fsmonitor','false'),('core.quotePath','false'),('core.autocrlf','false')]:
+            subprocess.run(['git','-C',str(self.f.repo),'config',key,value],check=True,capture_output=True,timeout=10)
+        self.f.ok(subprocess.run(['git','-c','core.fsmonitor=false','-C',str(self.f.repo),'add','src'],capture_output=True))
+        before = file.read_bytes()
+        result = self.f.run_rules(['ЗаменаБуквыСДвумяТочками'],command='precommit')
+        self.f.ok(result)
+        self.assertEqual(file.read_bytes(),before)
+        indexed = subprocess.check_output(['git','-c','core.fsmonitor=false','-C',str(self.f.repo),'show',':src/cf/CommonModules/Мечел_Our/Ext/Module.bsl'])
+        self.assertEqual(indexed,before)
+        report = self.f.repo/'precommit4onec-report.html'
+        self.assertIn('entry warning',report.read_text(encoding='utf-8-sig'))
+        file.write_bytes(before.replace('учёт Ёлка'.encode(),'учет Елка'.encode()))
+        self.run_rules(['ЗаменаБуквыСДвумяТочками'])
+        self.assertNotIn('entry warning',report.read_text(encoding='utf-8-sig'))
+
+    def test_letter_xml_replacement_preserves_case_and_base_form(self):
+        # A warning makes the HTML report persist, together with XML auto-fixes.
+        self.put('Процедура Наш()\r\n// учёт\r\nКонецПроцедуры\r\n')
+        snapshot = '<BaseForm><Form><Title>Учёт Ёлка</Title></Form></BaseForm>'
+        source = '<Form><Name>Мечел_Форма</Name><Title>Учёт Ёлка</Title>'+snapshot+'</Form>'
+        file = self.put(source,'cf/CommonForms/Vendor/Ext/Form.xml')
+        before = file.read_bytes()
+        result = self.run_rules(['ЗаменаБуквыСДвумяТочками'])
+        expected = source.replace('<Title>Учёт Ёлка</Title>','<Title>Учет Елка</Title>',1)
+        self.assertEqual(file.read_bytes(),before[:3]+expected.encode())
+        self.assertIn('выполнено 2 замен',result.stdout)
+        self.assertIn('entry fixed',(self.f.repo/'precommit4onec-report.html').read_text(encoding='utf-8-sig'))
+        self.run_rules(['ЗаменаБуквыСДвумяТочками'])
+        self.assertEqual(file.read_bytes(),before[:3]+expected.encode())
+
+    def test_letter_only_in_base_form_does_not_produce_false_fix(self):
+        source = '<Form><Name>Мечел_Форма</Name><BaseForm><Form><Title>Учёт Ёлка</Title></Form></BaseForm></Form>'
+        file = self.put(source,'cfe/Our/CommonForms/Vendor/Ext/Form.xml')
+        before = file.read_bytes()
+        result = self.run_rules(['ЗаменаБуквыСДвумяТочками'])
+        self.assertEqual(file.read_bytes(),before)
+        self.assertNotIn('выполнено',result.stdout)
+        self.assertFalse((self.f.repo/'precommit4onec-report.html').exists())
+
+    def test_letter_rule_skips_vendor_xml_templates_and_non_supported_formats(self):
+        cases = [
+            ('cf/CommonForms/Vendor/Ext/Form.xml','<Form><Title>Учёт Ёлка</Title></Form>'),
+            ('cf/CommonForms/Мечел_Our/Ext/Template.xml','<Form><Title>Учёт Ёлка</Title></Form>'),
+            ('cf/CommonForms/Мечел_Our/Ext/Module.os','Учёт Ёлка'),
+            ('cf/CommonForms/Мечел_Our/Ext/Form.mdo','Учёт Ёлка'),
+            ('cf/CommonForms/Мечел_Our/Ext/Form.form','Учёт Ёлка'),
+        ]
+        files = [(self.put(text,path),text) for path,text in cases]
+        self.run_rules(['ЗаменаБуквыСДвумяТочками'])
+        for file,text in files:
+            self.assertEqual(file.read_bytes()[3:],text.encode())
+        self.assertFalse((self.f.repo/'precommit4onec-report.html').exists())
 
     def test_length_boundary_and_tabs(self):
         file = self.put('Процедура Test()\n//' + 'x'*118 + '\nКонецПроцедуры')
