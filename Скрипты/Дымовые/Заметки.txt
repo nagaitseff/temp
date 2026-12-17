@@ -1,0 +1,2 @@
+workspace\01_erp_develop_build\mechel-nightly\33\smoke-allure - сохраняет сюда,
+а должен сохранять файлы сюда: workspace\01_erp_develop_build\erp-source\allure\smoke
