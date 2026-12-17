@@ -31,18 +31,22 @@ pipeline {
                     mechelCi.nightlyWorkspace('', false)
                     dir(env.MECHEL_RUN_DIR) {
                         def bundle = mechelCi.readNightlyManifest('01_erp_develop_build', params.SOURCE_BUILD)
-                        env.MECHEL_BUILD_SELECTION = bundle.selection
+                        env.MECHEL_BUILD_SELECTION = bundle.version == 3 ? bundle.draftSelection : bundle.selection
+                        env.MECHEL_ARTIFACT_ID = bundle.bundle
                         env.MECHEL_DRAFT_MAINTENANCE = bundle.draftMaintenance.toString()
                         env.MECHEL_DRAFT_VERBOSE = bundle.detailed.toString()
-                        if (bundle.selection != 'none' && bundle.updateDraft) {
-                            targets = bundle.version == 2 ? bundle.drafts : mechelCi.legacyDraftTargets(bundle, settings.drafts)
+                        if (env.MECHEL_BUILD_SELECTION != 'none' && bundle.updateDraft) {
+                            targets = bundle.version >= 2 ? bundle.drafts : mechelCi.legacyDraftTargets(bundle, settings.drafts)
+                            if (bundle.version == 3 && targets) {
+                                mechelCi.oneScript('Проверить CF и Mechel.cfe для драфтов', env.MECHEL_PREPARE_SCRIPT, 'check-bundle')
+                            }
                         }
                         def dispatch = settings.draftDispatch ?: [:]
                         delayMinutes = dispatch.containsKey('delayMinutes') ? dispatch.delayMinutes : 3
                         if (!(delayMinutes instanceof Integer) || delayMinutes < 0 || delayMinutes > 60) {
                             error('В draftDispatch.delayMinutes укажите целое число от 0 до 60.')
                         }
-                        currentBuild.description = "Комплект develop #${bundle.build}, ${bundle.selection}"
+                        currentBuild.description = "Комплект develop #${bundle.build}, ${env.MECHEL_BUILD_SELECTION}"
                     }
                     mechelCi.archiveNightlyManifest()
                     if (!targets) {

@@ -138,6 +138,12 @@ lock(resource: mechelCi.targetResource(target), variable: 'MECHEL_TARGET_LOCK') 
 
 `mechelCi.nightlyWorkspace(settings.nightly.target, params.ENABLE_LOG)` задает рабочую папку, адрес базы, пользователя `DataExchange` и уровень журнала. Вызывайте после `loadSettings()`. Для джобы `03` допустим пустой адрес.
 
+### nightlyFilesDirectory и removeNightlyWorkFiles
+
+`mechelCi.nightlyFilesDirectory(id)` возвращает путь к сетевому комплекту в `artifactsRoot/develop/nightly`. С аргументом `true` возвращает рабочую папку в `develop/nightly-work`. Поместите путь в `MECHEL_FILES_DIR`, чтобы собирать и устанавливать CF/CFE с общего ресурса, сохраняя журналы в workspace.
+
+`mechelCi.removeNightlyWorkFiles()` удаляет рабочую папку по `MECHEL_WORK_FILES_ID`. Вызывайте в `post.cleanup`. Готовые файлы в `develop` и опубликованные комплекты сохраняются.
+
 ### planNightly
 
 `env.MECHEL_ARTIFACT_ID = mechelCi.planNightly(true)` находит клиент 1С, проверяет `ibcmd.exe` при `true` и возвращает новый идентификатор комплекта. Для готового комплекта сохраняйте его исходный идентификатор. Код входа `/UC` загружает `loadSettings()`.

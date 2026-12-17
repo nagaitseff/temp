@@ -47,10 +47,13 @@ pipeline {
                     dir(env.MECHEL_RUN_DIR) {
                         env.MECHEL_CONFIG_DIR = pwd()
                         def bundle = mechelCi.readNightlyManifest('01_erp_develop_build', params.SOURCE_BUILD, useLocal)
-                        if (bundle.version == 2 && bundle.mtTarget != target) {
+                        if (bundle.version >= 2 && bundle.mtTarget != target) {
                             error('Адрес базы МТ изменился после публикации комплекта. Выберите новый комплект.')
                         }
                         env.MECHEL_ARTIFACT_ID = bundle.bundle
+                        if (bundle.version == 3 && bundle.selection != 'none') {
+                            env.MECHEL_FILES_DIR = mechelCi.nightlyFilesDirectory(bundle.bundle)
+                        }
                         env.MECHEL_LOG_LEVEL = params.ENABLE_LOG || bundle.detailed ? 'DEBUG' : 'INFO'
                         env.MECHEL_BUILD_SELECTION = bundle.selection
                         env.MECHEL_DEVELOP_BUILD = bundle.build
@@ -65,7 +68,12 @@ pipeline {
             steps {
                 script {
                     mechelCi.planNightly()
-                    mechelCi.fetchNightlyFiles('mt')
+                    if (env.MECHEL_FILES_DIR) {
+                        mechelCi.startBundleUse('mt')
+                        mechelCi.oneScript('Проверить файлы комплекта МТ на сетевом ресурсе', env.MECHEL_PREPARE_SCRIPT, 'check-bundle')
+                    } else {
+                        mechelCi.fetchNightlyFiles('mt')
+                    }
                     dir(env.MECHEL_RUN_DIR) {
                         mechelCi.checkNightlyFiles(true)
                         mechelCi.enterprise('check-login', 'Проверить параметры входа DataExchange', 'check-login.log', params.ENTERPRISE_PASSWORD)

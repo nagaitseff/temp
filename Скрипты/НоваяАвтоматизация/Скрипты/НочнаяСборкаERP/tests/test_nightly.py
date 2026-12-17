@@ -71,6 +71,57 @@ def verify_bundles(run, scripts, agent):
     print("PASS nightly bundles: immutable version and stable developer copies, interrupted and CF-only publishing")
     verify_cleanup(run, script, context, partial, third, share)
 
+    draft_set = context | {
+        "MECHEL_ARTIFACT_ID": "1a" * 16,
+        "MECHEL_BUILD_SELECTION": "none",
+        "MECHEL_BUNDLE_DRAFT_FILES": "true",
+        "MECHEL_BUNDLE_POLICY": "draft-1",
+    }
+    stable_cf, stable_cfe = develop / "1Cv8.cf", develop / "Mechel.cfe"
+    published = develop / "nightly" / draft_set["MECHEL_ARTIFACT_ID"]
+    original_extension = stable_cfe.read_bytes()
+    stable_cfe.write_bytes(b"")
+    assert "Mechel.cfe" in run(script, "check-develop", draft_set, success=False)
+    run(script, "publish", draft_set, success=False)
+    assert not published.exists()
+    stable_cfe.write_bytes(original_extension)
+    run(script, "check-develop", draft_set)
+    run(script, "publish", draft_set)
+    assert (published / "1Cv8.cf").read_bytes() == b"second CF"
+    assert (published / "Mechel.cfe").read_bytes() == original_extension
+    assert stable_cf.read_bytes() == b"second CF"
+    assert stable_cfe.read_bytes() == original_extension
+
+    network_work = develop / "nightly-work" / ("2b" * 16)
+    draft_fetch = draft_set | {
+        "MECHEL_BUILD_SELECTION": "both",
+        "MECHEL_FILES_DIR": str(network_work),
+        "MECHEL_DRAFT_CF_NAME": "ERP_DRAFT_1.cf",
+    }
+    run(script, "check-bundle", draft_fetch)
+    assert not network_work.exists()
+    run(script, "fetch", draft_fetch | {"MECHEL_BUILD_SELECTION": "cf"})
+    assert (network_work / "ERP_DRAFT_1.cf").read_bytes() == b"second CF"
+    assert not (network_work / "Mechel.cfe").exists()
+    assert not (network_work / "1Cv8.cf").exists()
+    assert not (output / "ERP_DRAFT_1.cf").exists()
+
+    (network_work / "1Cv8.cf").write_bytes(b"network CF")
+    partial_new = draft_set | {
+        "MECHEL_ARTIFACT_ID": "3c" * 16,
+        "MECHEL_BUILD_SELECTION": "cf",
+        "MECHEL_FILES_DIR": str(network_work),
+    }
+    run(script, "check-develop", partial_new)
+    run(script, "publish", partial_new)
+    assert stable_cf.read_bytes() == b"network CF"
+    assert stable_cfe.read_bytes() == original_extension
+    assert (published / "1Cv8.cf").read_bytes() == b"second CF"
+    new_bundle = develop / "nightly" / partial_new["MECHEL_ARTIFACT_ID"]
+    assert (new_bundle / "1Cv8.cf").read_bytes() == b"network CF"
+    assert (new_bundle / "Mechel.cfe").read_bytes() == original_extension
+    print("PASS draft bundles: require both files, reuse stable files, snapshot partial builds, and name network CF copies")
+
 
 def verify_cleanup(run, script, context, partial, completed, share):
     develop = share / "develop"

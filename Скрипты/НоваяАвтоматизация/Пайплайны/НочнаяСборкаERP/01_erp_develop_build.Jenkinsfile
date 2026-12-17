@@ -112,7 +112,7 @@ pipeline {
         booleanParam(name: 'START_UPDATE', defaultValue: true, description: 'Выполнить монопольное обновление после установок. Если сборка CF/CFE выключена, можно запустить отдельно.')
         booleanParam(name: 'START_SMOKE_TESTS', defaultValue: true, description: 'Запустить дымовые тесты на ночной базе. Можно включить отдельно, если YAxUnit уже установлен. Настройки по умолчанию берутся из yaxunit_smoke.json в develop.')
         booleanParam(name: 'START_SYNTAX_CHECK', defaultValue: false, description: 'После установки выполнить синтаксическую проверку.')
-        booleanParam(name: 'UPDATE_DRAFT', defaultValue: true, description: 'Разрешить дальнейшее обновление драфт-баз.')
+        booleanParam(name: 'UPDATE_DRAFT', defaultValue: true, description: 'Обновить драфты обоими файлами develop. Если новых CF или CFE нет, используется последняя опубликованная версия из artifactsRoot/develop.')
         booleanParam(name: 'DRAFT_FIRST_MAINTENANCE', defaultValue: false, description: 'Выполнить fm_draft.epf из api/plugins в каждой драфт-базе при ее обновлении.')
         booleanParam(name: 'ENABLE_LOG', defaultValue: false, description: 'Подробный журнал Mechel уровня DEBUG.')
         credentials(name: 'TOKEN', credentialType: 'org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl',
@@ -263,6 +263,19 @@ git config --local core.longpaths true
                     env.MECHEL_PREPARE_NIGHTLY = prepare.toString()
                     if (build || prepare || params.RESTORE_COPY || params.START_SMOKE_TESTS) {
                         env.MECHEL_ARTIFACT_ID = mechelCi.planNightly(build)
+                    } else if (params.UPDATE_DRAFT) {
+                        env.MECHEL_ARTIFACT_ID = mechelCi.oneScript('Получить номер сетевого комплекта', env.MECHEL_PREPARE_SCRIPT, 'bundle-id', true).trim()
+                    }
+                    if (build) {
+                        def idFile = "${env.MECHEL_RUN_DIR}/work-files-id.txt"
+                        if (!fileExists(idFile)) {
+                            writeFile file: idFile, text: env.MECHEL_ARTIFACT_ID, encoding: 'UTF-8'
+                        }
+                        env.MECHEL_WORK_FILES_ID = readFile(file: idFile, encoding: 'UTF-8').trim()
+                        env.MECHEL_FILES_DIR = mechelCi.nightlyFilesDirectory(env.MECHEL_WORK_FILES_ID, true)
+                    }
+                    if (params.UPDATE_DRAFT && !fileExists("${env.MECHEL_RUN_DIR}/published-id.txt")) {
+                        mechelCi.oneScript('Проверить готовые файлы develop для драфтов', env.MECHEL_PREPARE_SCRIPT, 'check-develop')
                     }
                     if (prepare || params.RESTORE_COPY) {
                         mechelCi.checkNightlyFiles(update, params.NEED_FIRST_MAINTENCE ? env.MECHEL_EPF_FILE : '')
@@ -471,24 +484,32 @@ git config --local core.longpaths true
                     }
                     steps {
                         script {
-                            if (env.MECHEL_BUILD_SELECTION != 'none') {
+                            def built = env.MECHEL_BUILD_SELECTION != 'none'
+                            def publishBundle = built || params.UPDATE_DRAFT
+                            def manifestVersion = 3
+                            if (publishBundle) {
                                 def publishedFile = "${env.MECHEL_RUN_DIR}/published-id.txt"
+                                def formatFile = "${env.MECHEL_RUN_DIR}/published-v3.done"
                                 if (!fileExists(publishedFile)) {
-                                    def policy = (['mt'] + (params.UPDATE_DRAFT ? settings.drafts.collect { it.id } : [])).join(',')
+                                    def policy = ((built ? ['mt'] : []) + (params.UPDATE_DRAFT ? settings.drafts.collect { it.id } : [])).join(',')
                                     dir(env.MECHEL_RUN_DIR) {
-                                        withEnv(["MECHEL_BUNDLE_POLICY=${policy}"]) {
-                                            mechelCi.oneScript('Опубликовать комплект этой сборки и файлы для разработчиков', env.MECHEL_PREPARE_SCRIPT, 'publish')
+                                        withEnv(["MECHEL_BUNDLE_POLICY=${policy}", "MECHEL_BUNDLE_DRAFT_FILES=${params.UPDATE_DRAFT}"]) {
+                                            mechelCi.oneScript('Опубликовать сетевой комплект develop и обновить собранные файлы', env.MECHEL_PREPARE_SCRIPT, 'publish')
                                         }
                                     }
+                                    writeFile file: formatFile, text: 'ok', encoding: 'UTF-8'
                                     writeFile file: publishedFile, text: env.MECHEL_ARTIFACT_ID, encoding: 'UTF-8'
+                                } else if (!fileExists(formatFile)) {
+                                    manifestVersion = 2
                                 }
                                 env.MECHEL_ARTIFACT_ID = readFile(file: publishedFile, encoding: 'UTF-8').trim()
                             }
                             dir(env.MECHEL_RUN_DIR) {
                                 writeJSON file: 'nightly-build.json', json: [
-                                    version: 2, job: env.JOB_NAME, build: env.BUILD_NUMBER, commit: env.MECHEL_ERP_COMMIT ?: '',
+                                    version: manifestVersion, job: env.JOB_NAME, build: env.BUILD_NUMBER, commit: env.MECHEL_ERP_COMMIT ?: '',
                                     mtTarget: settings.nightly.mtTarget, drafts: settings.drafts,
-                                    bundle: env.MECHEL_BUILD_SELECTION == 'none' ? '' : env.MECHEL_ARTIFACT_ID,
+                                    bundle: publishBundle ? env.MECHEL_ARTIFACT_ID : '',
+                                    draftSelection: manifestVersion == 3 && params.UPDATE_DRAFT ? 'both' : 'none',
                                     selection: env.MECHEL_BUILD_SELECTION, updateDraft: params.UPDATE_DRAFT,
                                     draftMaintenance: params.DRAFT_FIRST_MAINTENANCE, detailed: params.ENABLE_LOG
                                 ]
@@ -536,7 +557,15 @@ git config --local core.longpaths true
             }
         }
         cleanup {
-            script { mechelCi.finishNightly() }
+            script {
+                try {
+                    if (env.MECHEL_WORK_FILES_ID && mechelCi.checkpointDone('complete')) {
+                        mechelCi.removeNightlyWorkFiles()
+                    }
+                } finally {
+                    mechelCi.finishNightly()
+                }
+            }
         }
     }
 }

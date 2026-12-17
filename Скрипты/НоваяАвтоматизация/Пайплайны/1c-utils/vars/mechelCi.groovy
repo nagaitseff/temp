@@ -282,6 +282,7 @@ def loadSettings() {
     if (!windowsPath(config.artifactsRoot, 'artifactsRoot').startsWith('\\\\') || config.artifactsRoot.contains('/')) {
         error('В artifactsRoot нужен сетевой путь UNC с обратными косыми чертами.')
     }
+    env.MECHEL_ARTIFACTS_ROOT = windowsPath(config.artifactsRoot, 'artifactsRoot')
     def runtime = config.runtime
     def home = windowsPath(runtime.oneScriptRoot, 'runtime.oneScriptRoot')
     def scripts = windowsPath(runtime.scriptsDirectory ?: joinPath(home, 'api'), 'runtime.scriptsDirectory')
@@ -350,9 +351,37 @@ def archiveDraft(String action, String credentialId) {
     }
 }
 
+// Возвращает сетевой каталог комплекта или рабочих файлов конкретной сборки.
+def nightlyFilesDirectory(String id, boolean working = false) {
+    if (!(id ==~ /[0-9a-f]{32}/)) {
+        error('Некорректный идентификатор каталога файлов develop.')
+    }
+    def develop = joinPath(env.MECHEL_ARTIFACTS_ROOT, 'develop')
+    return joinPath(joinPath(develop, working ? 'nightly-work' : 'nightly'), id)
+}
+
+// Удаляет только рабочий каталог этого запуска. Опубликованные комплекты хранятся отдельно.
+def removeNightlyWorkFiles() {
+    if (env.MECHEL_WORK_FILES_ID) {
+        def directory = nightlyFilesDirectory(env.MECHEL_WORK_FILES_ID, true)
+        catchError(buildResult: 'FAILURE', catchInterruptions: false, message: "Не удалось удалить рабочие файлы из ${directory}") {
+            timeout(time: 2, unit: 'MINUTES') {
+                if (fileExists(directory)) {
+                    info("Удаляем рабочие файлы из ${directory}.")
+                    dir(directory) { deleteDir() }
+                }
+            }
+        }
+    }
+}
+
 def nightlyWorkspace(String target, boolean detailed) {
     env.MECHEL_RESTORE_TARGET = target
     env.MECHEL_RESTORE_MODE = 'prepare'
+    env.MECHEL_FILES_DIR = ''
+    env.MECHEL_CFE_DIR = ''
+    env.MECHEL_DRAFT_CF_NAME = ''
+    env.MECHEL_WORK_FILES_ID = ''
     env.MECHEL_ENTERPRISE_USER = 'DataExchange'
     env.MECHEL_LOG_LEVEL = detailed ? 'DEBUG' : 'INFO'
     env.MECHEL_RUN_DIR = "mechel-nightly/${env.BUILD_NUMBER}"
@@ -567,23 +596,31 @@ def selectedFiles() {
     }
 }
 
+// Возвращает путь к выбранной CF или CFE с учетом имени рабочей копии драфта.
+def selectedFilePath(String kind, String fileName) {
+    def name = kind == 'cf' && env.MECHEL_DRAFT_CF_NAME ? env.MECHEL_DRAFT_CF_NAME : fileName
+    def directory = kind == 'cfe' && env.MECHEL_CFE_DIR ? env.MECHEL_CFE_DIR : (env.MECHEL_FILES_DIR ?: env.MECHEL_RUN_DIR)
+    return "${directory}/${name}"
+}
+
 def needsSelectedBuilds() {
     return selectedFiles().any { kind, fileName ->
-        !checkpointDone("built-${kind}") || !fileExists("${env.MECHEL_RUN_DIR}/${fileName}")
+        !checkpointDone("built-${kind}") || !fileExists(selectedFilePath(kind, fileName))
     }
 }
 
 def checkSelectedFiles() {
     selectedFiles().each { kind, fileName ->
-        if (!fileExists("${env.MECHEL_RUN_DIR}/${fileName}")) {
-            error("Нет файла ${fileName}. Если его удалили после сбоя, верните в ${env.MECHEL_RUN_DIR} файл исходной сборки.")
+        def path = selectedFilePath(kind, fileName)
+        if (!fileExists(path)) {
+            error("Не найден файл сборки ${path}. Проверьте доступ к файлам исходной сборки.")
         }
     }
 }
 
 def buildSelectedFiles(String description) {
     selectedFiles().each { kind, fileName ->
-        if (checkpointDone("built-${kind}") && !fileExists("${env.MECHEL_RUN_DIR}/${fileName}")) {
+        if (checkpointDone("built-${kind}") && !fileExists(selectedFilePath(kind, fileName))) {
             info("Потерян локальный ${fileName}. Повтор сборки из исходного коммита.")
             writeFile file: "${env.MECHEL_RUN_DIR}/built-${kind}.done", text: 'missing', encoding: 'UTF-8'
         }
@@ -593,8 +630,8 @@ def buildSelectedFiles(String description) {
                     oneScript("Собрать ${fileName} ${description}", env.MECHEL_BUILD_SCRIPT, 'build')
                 }
             }
-            if (!fileExists("${env.MECHEL_RUN_DIR}/${fileName}")) {
-                error("Сборка не создала ${fileName}.")
+            if (!fileExists(selectedFilePath(kind, fileName))) {
+                error("Сборка не создала ${selectedFilePath(kind, fileName)}.")
             }
         }
     }
@@ -611,16 +648,18 @@ def readNightlyManifest(String job, String requestedBuild = '', boolean useLocal
             selector: buildNumber ? specific(buildNumber) : upstream(fallbackToLastSuccessful: false)
     }
     def manifest = readJSON file: 'nightly-build.json', returnPojo: true
-    if (!(manifest instanceof Map) || !(manifest.version in [1, 2]) || !manifest.job || !(manifest.build ==~ /[1-9][0-9]*/)
+    if (!(manifest instanceof Map) || !(manifest.version in [1, 2, 3]) || !manifest.job || !(manifest.build ==~ /[1-9][0-9]*/)
         || (!(manifest.commit ==~ /(?:[0-9a-f]{40}|[0-9a-f]{64})/)
             && !(manifest.selection == 'none' && manifest.commit == ''))
         || !(manifest.selection in ['none', 'cf', 'cfe', 'both'])
-        || (manifest.selection == 'none' ? manifest.bundle != '' : !(manifest.bundle ==~ /[0-9a-f]{32}/))
+        || (manifest.version == 3 && manifest.draftSelection != (manifest.updateDraft ? 'both' : 'none'))
+        || (manifest.selection == 'none' && !(manifest.version == 3 && manifest.draftSelection == 'both')
+            ? manifest.bundle != '' : !(manifest.bundle ==~ /[0-9a-f]{32}/))
         || !(manifest.updateDraft instanceof Boolean) || !(manifest.detailed instanceof Boolean)
         || !(manifest.draftMaintenance instanceof Boolean)) {
         error('Некорректный манифест nightly-build.json. Проверьте указанную сборку-источник.')
     }
-    if (manifest.version == 2) {
+    if (manifest.version >= 2) {
         manifest.mtTarget = baseAddress(manifest.mtTarget, 'nightly-build.json/mtTarget')
         manifest.drafts = draftTargets(manifest.drafts, 'nightly-build.json/drafts')
     }
