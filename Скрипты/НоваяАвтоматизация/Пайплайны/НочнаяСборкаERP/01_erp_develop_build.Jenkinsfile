@@ -455,9 +455,20 @@ git config --local core.longpaths true
                             when { expression { params.START_SMOKE_TESTS } }
                             steps {
                                 script {
-                                    mechelCi.checkpoint('smoke') { dir(env.MECHEL_RUN_DIR) {
-                                        mechelCi.enterprise('smoke', 'Проверить ERP через YAxUnit', 'smoke.log', params.ENTERPRISE_PASSWORD)
-                                    } }
+                                    mechelCi.checkpoint('smoke') {
+                                        def resultsPath = 'erp-source/allure/smoke'
+                                        def resultsDirectory
+                                        dir(resultsPath) {
+                                            deleteDir()
+                                            resultsDirectory = pwd()
+                                        }
+                                        env.MECHEL_SMOKE_RESULTS = resultsPath
+                                        dir(env.MECHEL_RUN_DIR) {
+                                            withEnv(["MECHEL_SMOKE_ALLURE_DIR=${resultsDirectory}"]) {
+                                                mechelCi.enterprise('smoke', 'Проверить ERP через YAxUnit', 'smoke.log', params.ENTERPRISE_PASSWORD)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -549,6 +560,22 @@ git config --local core.longpaths true
         }
     }
     post {
+        always {
+            script {
+                def resultsPath = env.MECHEL_SMOKE_RESULTS
+                if (resultsPath) {
+                    if (findFiles(glob: "${resultsPath}/*-result.json").length > 0) {
+                        catchError(buildResult: 'SUCCESS', catchInterruptions: false, message: 'Не удалось сформировать отчет Allure') {
+                            allure jdk: '', report: 'erp-source/allure/report', reportBuildPolicy: 'ALWAYS',
+                                results: [[path: resultsPath]]
+                        }
+                        archiveArtifacts artifacts: "${resultsPath}/**"
+                    } else {
+                        mechelCi.info("В ${resultsPath} нет результатов YAxUnit для отчета Allure.")
+                    }
+                }
+            }
+        }
         unsuccessful {
             script {
                 if (env.MECHEL_KEEP_BUILD_FILES == 'true') {
