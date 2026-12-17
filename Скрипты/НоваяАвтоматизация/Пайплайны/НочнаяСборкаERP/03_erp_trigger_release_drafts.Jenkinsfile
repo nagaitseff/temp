@@ -21,8 +21,11 @@ pipeline {
         string(name: 'SOURCE_BUILD', defaultValue: '', description: 'Номер сборки 01_erp_develop_build. При автоматическом запуске берется вызвавшая сборка.')
     }
     stages {
-        stage('Получение манифеста сборки develop') {
+        stage('1/2 Получение манифеста сборки develop') {
             steps {
+                echo '''Этапы сборки
+1/2 Получение манифеста сборки develop
+2/2 Постановка обновлений драфт-баз в очередь'''
                 script {
                     def settings = mechelCi.loadSettings()
                     mechelCi.nightlyWorkspace('', false)
@@ -48,7 +51,7 @@ pipeline {
                 }
             }
         }
-        stage('Постановка обновлений драфт-баз в очередь') {
+        stage('2/2 Постановка обновлений драфт-баз в очередь') {
             when { expression { !targets.isEmpty() } }
             steps {
                 script {

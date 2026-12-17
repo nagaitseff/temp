@@ -1,5 +1,8 @@
 @Library('1c-utils') _
 
+// Адрес появится после проверки параметров. Jenkins использует эту карту при входе в этап.
+def targetLockOptions = [variable: 'MECHEL_TARGET_LOCK']
+
 pipeline {
     agent { label params.LABEL }
     options {
@@ -21,12 +24,21 @@ pipeline {
             defaultValue: 'erp-dataexchange-password', required: true, description: 'Действующий пароль DataExchange в выбранной базе.')
     }
     stages {
-        stage('Получение манифеста сборки develop') {
+        stage('1/7 Получение манифеста сборки develop') {
             steps {
+                echo '''Этапы сборки
+1/7 Получение манифеста сборки develop
+2/7 Подготовка платформы и файлов
+3/7 Блокировка базы и завершение сеансов
+4/7 Загрузка и применение основной конфигурации
+5/7 Загрузка и проверка расширения Mechel
+6/7 Монопольное обновление ERP
+7/7 Снятие блокировки базы'''
                 script {
                     def settings = mechelCi.loadSettings()
                     def target = settings.nightly.mtTarget
                     mechelCi.nightlyWorkspace(target, params.ENABLE_LOG)
+                    targetLockOptions.resource = mechelCi.targetResource(target)
                     def plan = [target: target, source: params.SOURCE_BUILD?.trim() ?: '',
                         version: settings.platformVersion, artifactsRoot: settings.artifactsRoot]
                     env.MECHEL_RUN_DIR = mechelCi.openCheckpoint('mechel-mt', params.RESUME_BUILD, plan)
@@ -48,7 +60,7 @@ pipeline {
                 }
             }
         }
-        stage('Подготовка платформы и файлов') {
+        stage('2/7 Подготовка платформы и файлов') {
             when { expression { env.MECHEL_BUILD_SELECTION != 'none' } }
             steps {
                 script {
@@ -62,41 +74,63 @@ pipeline {
             }
         }
         stage('Обновление базы из комплекта develop') {
-            when { expression { env.MECHEL_BUILD_SELECTION != 'none' } }
-            steps {
-                script {
-                    lock(resource: mechelCi.targetResource(env.MECHEL_RESTORE_TARGET), variable: 'MECHEL_TARGET_LOCK') {
-                        timeout(time: 165, unit: 'MINUTES') {
-                            if (!mechelCi.checkpointDone('ready-to-unlock')) {
-                                stage('Блокировка базы и завершение сеансов') {
-                                    withEnv(["MECHEL_REQUIRE_OWN_LOCK=${mechelCi.checkpointDone('locked')}"]) {
-                                        mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
-                                    }
-                                    mechelCi.checkpoint('locked') {}
-                                }
+            when {
+                beforeOptions true
+                expression { env.MECHEL_BUILD_SELECTION != 'none' }
+            }
+            options {
+                lock(targetLockOptions)
+                timeout(time: 165, unit: 'MINUTES')
+            }
+            stages {
+                stage('3/7 Блокировка базы и завершение сеансов') {
+                    when { expression { !mechelCi.checkpointDone('ready-to-unlock') } }
+                    steps {
+                        script {
+                            withEnv(["MECHEL_REQUIRE_OWN_LOCK=${mechelCi.checkpointDone('locked')}"]) {
+                                mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
                             }
-                            if (env.MECHEL_BUILD_SELECTION in ['cf', 'both']) {
-                                stage('Загрузка и применение основной конфигурации') {
-                                    mechelCi.checkpoint('apply-cf') { dir(env.MECHEL_RUN_DIR) {
-                                        mechelCi.enterprise('apply-cf', 'Загрузить и применить 1Cv8.cf', 'apply-cf.log', params.ENTERPRISE_PASSWORD)
-                                    } }
-                                }
-                            }
-                            if (env.MECHEL_BUILD_SELECTION in ['cfe', 'both']) {
-                                stage('Загрузка и проверка расширения Mechel') {
-                                    mechelCi.applyMechel(params.ENTERPRISE_PASSWORD, true)
-                                }
-                            }
-                            stage('Монопольное обновление ERP') {
-                                mechelCi.checkpoint('update') { dir(env.MECHEL_RUN_DIR) {
-                                    mechelCi.enterprise('update', 'Запустить монопольное обновление', 'update-erp.log', params.ENTERPRISE_PASSWORD)
-                                } }
-                            }
-                            stage('Снятие блокировки базы') {
-                                mechelCi.checkpoint('ready-to-unlock') {}
-                                mechelCi.lock('unlock-with-jobs', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
-                                mechelCi.checkpoint('complete') {}
-                            }
+                            mechelCi.checkpoint('locked') {}
+                        }
+                    }
+                }
+
+                stage('4/7 Загрузка и применение основной конфигурации') {
+                    when { expression { env.MECHEL_BUILD_SELECTION in ['cf', 'both'] } }
+                    steps {
+                        script {
+                            mechelCi.checkpoint('apply-cf') { dir(env.MECHEL_RUN_DIR) {
+                                mechelCi.enterprise('apply-cf', 'Загрузить и применить 1Cv8.cf', 'apply-cf.log', params.ENTERPRISE_PASSWORD)
+                            } }
+                        }
+                    }
+                }
+
+                stage('5/7 Загрузка и проверка расширения Mechel') {
+                    when { expression { env.MECHEL_BUILD_SELECTION in ['cfe', 'both'] } }
+                    steps {
+                        script {
+                            mechelCi.applyMechel(params.ENTERPRISE_PASSWORD, true)
+                        }
+                    }
+                }
+
+                stage('6/7 Монопольное обновление ERP') {
+                    steps {
+                        script {
+                            mechelCi.checkpoint('update') { dir(env.MECHEL_RUN_DIR) {
+                                mechelCi.enterprise('update', 'Запустить монопольное обновление', 'update-erp.log', params.ENTERPRISE_PASSWORD)
+                            } }
+                        }
+                    }
+                }
+
+                stage('7/7 Снятие блокировки базы') {
+                    steps {
+                        script {
+                            mechelCi.checkpoint('ready-to-unlock') {}
+                            mechelCi.lock('unlock-with-jobs', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
+                            mechelCi.checkpoint('complete') {}
                         }
                     }
                 }

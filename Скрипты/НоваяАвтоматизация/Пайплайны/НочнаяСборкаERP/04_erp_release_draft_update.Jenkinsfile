@@ -1,5 +1,8 @@
 @Library('1c-utils') _
 
+// Адрес появится после проверки параметров. Jenkins использует эту карту при входе в этап.
+def targetLockOptions = [variable: 'MECHEL_TARGET_LOCK']
+
 pipeline {
     agent { label params.LABEL }
     options {
@@ -27,8 +30,20 @@ pipeline {
             defaultValue: 'erp-dataexchange-password', required: true, description: 'Действующий пароль DataExchange в выбранной базе.')
     }
     stages {
-        stage('Выбор источника файлов драфта') {
+        stage('1/11 Выбор источника файлов драфта') {
             steps {
+                echo '''Этапы сборки
+1/11 Выбор источника файлов драфта
+2/11 Подготовка платформы и файлов
+3/11 Самостоятельная сборка файлов драфта
+4/11 Проверка файлов драфта
+5/11 Блокировка драфт-базы и завершение сеансов
+6/11 Архивирование драфт-базы
+7/11 Загрузка и применение основной конфигурации
+8/11 Загрузка и проверка расширения Mechel
+9/11 Монопольное обновление ERP
+10/11 Первоначальная настройка драфт-базы
+11/11 Снятие блокировки базы'''
                 script {
                     def settings = mechelCi.loadSettings()
                     def draft = settings.drafts.find { it.name == params.BASE_NAME?.trim()?.toUpperCase() }
@@ -49,6 +64,7 @@ pipeline {
                         error('Выберите LOAD_CF, LOAD_EXT или NEED_FIRST_MAINTENCE.')
                     }
                     mechelCi.nightlyWorkspace(draft.address, params.ENABLE_LOG)
+                    targetLockOptions.resource = mechelCi.targetResource(env.MECHEL_RESTORE_TARGET)
                     def plan = [target: draft.address, draftId: draft.id, mode: mode, source: source, branch: branch,
                         selection: selection, backup: params.NEED_BACKUP != false, maintenance: params.NEED_FIRST_MAINTENCE == true,
                         update: params.START_UPDATE != false, version: settings.platformVersion,
@@ -84,7 +100,7 @@ pipeline {
                 }
             }
         }
-        stage('Подготовка платформы и файлов') {
+        stage('2/11 Подготовка платформы и файлов') {
             steps {
                 script {
                     def build = env.MECHEL_ARTIFACT_SOURCE == 'branch' && env.MECHEL_BUILD_SELECTION != 'none'
@@ -105,7 +121,7 @@ pipeline {
                 }
             }
         }
-        stage('Самостоятельная сборка файлов драфта') {
+        stage('3/11 Самостоятельная сборка файлов драфта') {
             when { expression { env.MECHEL_ARTIFACT_SOURCE == 'branch' && env.MECHEL_BUILD_SELECTION != 'none' } }
             steps {
                 script {
@@ -132,65 +148,100 @@ pipeline {
                 }
             }
         }
-        stage('Проверка файлов драфта') {
+        stage('4/11 Проверка файлов драфта') {
             steps { script { mechelCi.checkSelectedFiles() } }
         }
         stage('Работа с драфт-базой') {
-            when { expression { env.MECHEL_BUILD_SELECTION != 'none' || params.NEED_FIRST_MAINTENCE } }
-            steps {
-                script {
-                    lock(resource: mechelCi.targetResource(env.MECHEL_RESTORE_TARGET), variable: 'MECHEL_TARGET_LOCK') {
-                        if (!mechelCi.checkpointDone('ready-to-unlock')) {
-                            stage('Блокировка драфт-базы и завершение сеансов') {
-                                withEnv(["MECHEL_REQUIRE_OWN_LOCK=${mechelCi.checkpointDone('locked')}"]) {
-                                    mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
-                                }
-                                mechelCi.checkpoint('locked') {}
+            when {
+                beforeOptions true
+                expression { env.MECHEL_BUILD_SELECTION != 'none' || params.NEED_FIRST_MAINTENCE }
+            }
+            options {
+                lock(targetLockOptions)
+            }
+            stages {
+                stage('5/11 Блокировка драфт-базы и завершение сеансов') {
+                    when { expression { !mechelCi.checkpointDone('ready-to-unlock') } }
+                    steps {
+                        script {
+                            withEnv(["MECHEL_REQUIRE_OWN_LOCK=${mechelCi.checkpointDone('locked')}"]) {
+                                mechelCi.lock('lock-and-kick', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
                             }
+                            mechelCi.checkpoint('locked') {}
                         }
-                        if (params.NEED_BACKUP != false && (env.MECHEL_BUILD_SELECTION != 'none' || params.NEED_FIRST_MAINTENCE)) {
-                            stage('Архивирование драфт-базы') {
-                                timeout(time: 120, unit: 'MINUTES') {
-                                    mechelCi.checkpoint('backup') { dir(env.MECHEL_RUN_DIR) {
-                                        mechelCi.archiveDraft('backup', params.TOKEN)
+                    }
+                }
+
+                stage('6/11 Архивирование драфт-базы') {
+                    when {
+                        beforeOptions true
+                        expression { params.NEED_BACKUP != false }
+                    }
+                    options {
+                        timeout(time: 120, unit: 'MINUTES')
+                    }
+                    steps {
+                        script {
+                            mechelCi.checkpoint('backup') { dir(env.MECHEL_RUN_DIR) {
+                                mechelCi.archiveDraft('backup', params.TOKEN)
+                            } }
+                        }
+                    }
+                }
+
+                stage('Обновление драфт-базы') {
+                    options {
+                        timeout(time: 165, unit: 'MINUTES')
+                    }
+                    stages {
+                        stage('7/11 Загрузка и применение основной конфигурации') {
+                            when { expression { env.MECHEL_BUILD_SELECTION in ['cf', 'both'] } }
+                            steps {
+                                script {
+                                    mechelCi.checkpoint('apply-cf') { dir(env.MECHEL_RUN_DIR) {
+                                        mechelCi.enterprise('apply-cf', 'Загрузить и применить 1Cv8.cf', 'apply-cf.log', params.ENTERPRISE_PASSWORD)
                                     } }
                                 }
                             }
                         }
-                        if (env.MECHEL_BUILD_SELECTION != 'none' || params.NEED_FIRST_MAINTENCE) {
-                            stage('Обновление драфт-базы') {
-                                timeout(time: 165, unit: 'MINUTES') {
-                                    if (env.MECHEL_BUILD_SELECTION in ['cf', 'both']) {
-                                        stage('Загрузка и применение основной конфигурации') {
-                                            mechelCi.checkpoint('apply-cf') { dir(env.MECHEL_RUN_DIR) {
-                                                mechelCi.enterprise('apply-cf', 'Загрузить и применить 1Cv8.cf', 'apply-cf.log', params.ENTERPRISE_PASSWORD)
-                                            } }
-                                        }
-                                    }
-                                    if (env.MECHEL_BUILD_SELECTION in ['cfe', 'both']) {
-                                        stage('Загрузка и проверка расширения Mechel') {
-                                            mechelCi.applyMechel(params.ENTERPRISE_PASSWORD, true)
-                                        }
-                                    }
-                                    if (params.START_UPDATE && env.MECHEL_BUILD_SELECTION != 'none') {
-                                        stage('Монопольное обновление ERP') {
-                                            mechelCi.checkpoint('update') { dir(env.MECHEL_RUN_DIR) {
-                                                mechelCi.enterprise('update', 'Запустить монопольное обновление', 'update-erp.log', params.ENTERPRISE_PASSWORD)
-                                            } }
-                                        }
-                                    }
-                                    if (params.NEED_FIRST_MAINTENCE) {
-                                        stage('Первоначальная настройка драфт-базы') {
-                                            mechelCi.checkpoint('users') { dir(env.MECHEL_RUN_DIR) {
-                                                mechelCi.enterprise('run', 'Выполнить fm_draft.epf', 'fm-draft.log', params.ENTERPRISE_PASSWORD)
-                                            } }
-                                        }
-                                    }
-                                    stage('Снятие блокировки базы') {
-                                        mechelCi.checkpoint('ready-to-unlock') {}
-                                        mechelCi.lock('unlock-with-jobs', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
-                                        mechelCi.checkpoint('complete') {}
-                                    }
+
+                        stage('8/11 Загрузка и проверка расширения Mechel') {
+                            when { expression { env.MECHEL_BUILD_SELECTION in ['cfe', 'both'] } }
+                            steps {
+                                script {
+                                    mechelCi.applyMechel(params.ENTERPRISE_PASSWORD, true)
+                                }
+                            }
+                        }
+
+                        stage('9/11 Монопольное обновление ERP') {
+                            when { expression { params.START_UPDATE && env.MECHEL_BUILD_SELECTION != 'none' } }
+                            steps {
+                                script {
+                                    mechelCi.checkpoint('update') { dir(env.MECHEL_RUN_DIR) {
+                                        mechelCi.enterprise('update', 'Запустить монопольное обновление', 'update-erp.log', params.ENTERPRISE_PASSWORD)
+                                    } }
+                                }
+                            }
+                        }
+
+                        stage('10/11 Первоначальная настройка драфт-базы') {
+                            when { expression { params.NEED_FIRST_MAINTENCE } }
+                            steps {
+                                script {
+                                    mechelCi.checkpoint('users') { dir(env.MECHEL_RUN_DIR) {
+                                        mechelCi.enterprise('run', 'Выполнить fm_draft.epf', 'fm-draft.log', params.ENTERPRISE_PASSWORD)
+                                    } }
+                                }
+                            }
+                        }
+
+                        stage('11/11 Снятие блокировки базы') {
+                            steps {
+                                script {
+                                    mechelCi.checkpoint('ready-to-unlock') {}
+                                    mechelCi.lock('unlock-with-jobs', env.MECHEL_RESTORE_TARGET, params.TOKEN, env.MECHEL_LOG_LEVEL == 'DEBUG')
+                                    mechelCi.checkpoint('complete') {}
                                 }
                             }
                         }
