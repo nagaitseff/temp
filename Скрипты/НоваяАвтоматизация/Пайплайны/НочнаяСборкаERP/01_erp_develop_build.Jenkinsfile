@@ -110,7 +110,7 @@ pipeline {
         booleanParam(name: 'SKIP_EXTRA_EXTENSION_APPLICABILITY', defaultValue: false,
             description: 'Пропустить явную проверку применимости только для INSTALL_EXTRA_EXTENSION. Ошибки при записи расширения по-прежнему останавливают сборку.')
         booleanParam(name: 'START_UPDATE', defaultValue: true, description: 'Выполнить монопольное обновление после установок. Если сборка CF/CFE выключена, можно запустить отдельно.')
-        booleanParam(name: 'START_SMOKE_TESTS', defaultValue: true, description: 'После установки выполнить YAxUnit с yaxunit_smoke.json из develop.')
+        booleanParam(name: 'START_SMOKE_TESTS', defaultValue: true, description: 'Запустить дымовые тесты на ночной базе. Можно включить отдельно, если YAxUnit уже установлен. Настройки по умолчанию берутся из yaxunit_smoke.json в develop.')
         booleanParam(name: 'START_SYNTAX_CHECK', defaultValue: false, description: 'После установки выполнить синтаксическую проверку.')
         booleanParam(name: 'UPDATE_DRAFT', defaultValue: true, description: 'Разрешить дальнейшее обновление драфт-баз.')
         booleanParam(name: 'DRAFT_FIRST_MAINTENANCE', defaultValue: false, description: 'Выполнить fm_draft.epf из api/plugins в каждой драфт-базе при ее обновлении.')
@@ -165,6 +165,14 @@ pipeline {
                     env.MECHEL_INSTALL_SELECTION = 'none'
                     env.MECHEL_EPF_FILE = env.MECHEL_DEVELOP_EPF
                     env.MECHEL_TOOLKIT_SKIP_MISSING_USERS = 'true'
+                    if (params.START_SMOKE_TESTS) {
+                        dir('erp-source') {
+                            def repositoryDir = pwd()
+                            env.MECHEL_SMOKE_CONFIG = mechelCi.configuredFile(settings.plugins?.yaxunitSmokeConfig ?: 'yaxunit_smoke.json',
+                                repositoryDir, 'plugins.yaxunitSmokeConfig')
+                            env.MECHEL_SMOKE_CONFIG_FROM_REPO = env.MECHEL_SMOKE_CONFIG.startsWith(repositoryDir + '\\').toString()
+                        }
+                    }
                     if (params.INSTALL_EXTRA_EXTENSION) {
                         env.MECHEL_EXTENSION_NAME = params.EXTRA_EXTENSION_NAME?.trim() ?: ''
                         env.MECHEL_EXTENSION_FILE = params.EXTRA_EXTENSION_PATH?.trim() ?: ''
@@ -177,17 +185,21 @@ pipeline {
             }
         }
         stage('2/19 Обновление репозитория develop') {
-            when { expression { params.CREATE_CF || params.CREATE_EXT || (params.INSTALL_YAXUNIT && params.START_SMOKE_TESTS) } }
+            when {
+                expression { params.CREATE_CF || params.CREATE_EXT || (params.START_SMOKE_TESTS && env.MECHEL_SMOKE_CONFIG_FROM_REPO == 'true') }
+            }
             steps {
                 script {
-                    def lookback = params.CHECK_TIME.trim().replaceAll(/^"|"$/, '')
-                    if (!(lookback ==~ /[1-9][0-9]{0,3} (hours?|days?|weeks?) ago/)) {
+                    def buildRequested = params.CREATE_CF || params.CREATE_EXT
+                    def lookback = params.CHECK_TIME?.trim()?.replaceAll(/^"|"$/, '')
+                    if (buildRequested && !(lookback ==~ /[1-9][0-9]{0,3} (hours?|days?|weeks?) ago/)) {
                         error('CHECK_TIME должен быть в формате 24 hours ago, 2 days ago или 1 week ago.')
                     }
                     def revisionFile = "${env.MECHEL_RUN_DIR}/revision.json"
+                    def commit
                     if (fileExists(revisionFile)) {
                         def revision = readJSON file: revisionFile, returnPojo: true
-                        mechelCi.checkoutErp('develop', revision.commit)
+                        commit = mechelCi.checkoutErp('develop', revision.commit)
                         env.MECHEL_REPORT_BASELINE = revision.baseline ?: ''
                         env.MECHEL_BUILD_SELECTION = revision.build
                         env.MECHEL_INSTALL_SELECTION = revision.install
@@ -199,30 +211,42 @@ if not exist .git (
 )
 git config --local core.longpaths true
 '''
-                            def checkoutResult = checkout([$class: 'GitSCM', branches: [[name: '*/develop']],
-                                extensions: [[$class: 'CloneOption', timeout: 90], [$class: 'CheckoutOption', timeout: 90]],
-                                userRemoteConfigs: [[url: env.MECHEL_GIT_URL, credentialsId: env.GIT_CREDENTIALS_ID]]])
-                            env.MECHEL_ERP_COMMIT = checkoutResult.GIT_COMMIT
-                            def baseline = checkoutResult.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: (env.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: '')
-                            env.MECHEL_REPORT_BASELINE = baseline
-                            def hash = /(?:[0-9a-f]{40}|[0-9a-f]{64})/
-                            if (!(env.MECHEL_ERP_COMMIT ==~ hash) || (baseline && !(baseline ==~ hash))) {
-                                error('Git не вернул корректный коммит для сборки develop.')
+                            def remote = [url: env.MECHEL_GIT_URL, credentialsId: env.GIT_CREDENTIALS_ID]
+                            def branch = '*/develop'
+                            if (!buildRequested) {
+                                // Получение настроек тестов не должно сдвигать коммит последней сборки файлов.
+                                remote.name = 'smoke'
+                                remote.refspec = '+refs/heads/develop:refs/remotes/smoke/develop'
+                                branch = 'smoke/develop'
                             }
-                            def force = params.FORCE_BUILD || !baseline
-                            mechelCi.debug("Проверка Git от ${baseline ?: 'первой сборки'}. Окно ${lookback}. Принудительная сборка: ${force}.")
-                            def cf = params.CREATE_CF && (force || gitChanges('src/cf', baseline, lookback))
-                            def cfe = params.CREATE_EXT && (force || gitChanges('src/cfe/Mechel', baseline, lookback))
-                            env.MECHEL_BUILD_SELECTION = mechelCi.fileSelection(cf, cfe)
-                            env.MECHEL_INSTALL_SELECTION = mechelCi.fileSelection(cf && params.LOAD_CF, cfe && params.LOAD_EXT)
+                            def checkoutResult = checkout(changelog: buildRequested, poll: buildRequested,
+                                scm: [$class: 'GitSCM', branches: [[name: branch]],
+                                    extensions: [[$class: 'CloneOption', timeout: 90], [$class: 'CheckoutOption', timeout: 90]],
+                                    userRemoteConfigs: [remote]])
+                            commit = checkoutResult.GIT_COMMIT
+                            def hash = /(?:[0-9a-f]{40}|[0-9a-f]{64})/
+                            if (!(commit ==~ hash)) {
+                                error('Git не вернул корректный коммит develop.')
+                            }
+                            if (buildRequested) {
+                                def baseline = checkoutResult.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: (env.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: '')
+                                if (baseline && !(baseline ==~ hash)) {
+                                    error('Git не вернул корректный коммит предыдущей сборки develop.')
+                                }
+                                env.MECHEL_REPORT_BASELINE = baseline
+                                def force = params.FORCE_BUILD || !baseline
+                                mechelCi.debug("Проверка Git от ${baseline ?: 'первой сборки'}. Окно ${lookback}. Принудительная сборка: ${force}.")
+                                def cf = params.CREATE_CF && (force || gitChanges('src/cf', baseline, lookback))
+                                def cfe = params.CREATE_EXT && (force || gitChanges('src/cfe/Mechel', baseline, lookback))
+                                env.MECHEL_BUILD_SELECTION = mechelCi.fileSelection(cf, cfe)
+                                env.MECHEL_INSTALL_SELECTION = mechelCi.fileSelection(cf && params.LOAD_CF, cfe && params.LOAD_EXT)
+                            }
                         }
-                        writeJSON file: revisionFile, json: [commit: env.MECHEL_ERP_COMMIT, baseline: env.MECHEL_REPORT_BASELINE,
+                        writeJSON file: revisionFile, json: [commit: commit, baseline: env.MECHEL_REPORT_BASELINE,
                             build: env.MECHEL_BUILD_SELECTION, install: env.MECHEL_INSTALL_SELECTION]
                     }
-                    dir('erp-source') {
-                        env.MECHEL_SMOKE_CONFIG = mechelCi.configuredFile(settings.plugins?.yaxunitSmokeConfig ?: 'yaxunit_smoke.json', pwd(), 'plugins.yaxunitSmokeConfig')
-                    }
-                    mechelCi.info("Коммит ${env.MECHEL_ERP_COMMIT}. Сборка ${env.MECHEL_BUILD_SELECTION}, установка ${env.MECHEL_INSTALL_SELECTION}.")
+                    env.MECHEL_ERP_COMMIT = buildRequested ? commit : ''
+                    mechelCi.info("Коммит ${commit}. Сборка ${env.MECHEL_BUILD_SELECTION}, установка ${env.MECHEL_INSTALL_SELECTION}.")
                 }
             }
         }
@@ -233,13 +257,11 @@ git config --local core.longpaths true
                     def build = env.MECHEL_BUILD_SELECTION != 'none'
                     def update = params.START_UPDATE && (install || params.SETUP_TOOLKIT || params.INSTALL_YAXUNIT ||
                         params.INSTALL_EXTRA_EXTENSION || (!params.CREATE_CF && !params.CREATE_EXT))
-                    def smoke = params.START_SMOKE_TESTS && (install || params.INSTALL_YAXUNIT)
                     def prepare = install || update || params.NEED_FIRST_MAINTENCE || params.SETUP_TOOLKIT ||
                         params.INSTALL_EXTRA_EXTENSION || params.INSTALL_YAXUNIT
                     env.MECHEL_RUN_UPDATE = update.toString()
-                    env.MECHEL_RUN_SMOKE = smoke.toString()
                     env.MECHEL_PREPARE_NIGHTLY = prepare.toString()
-                    if (build || prepare || params.RESTORE_COPY) {
+                    if (build || prepare || params.RESTORE_COPY || params.START_SMOKE_TESTS) {
                         env.MECHEL_ARTIFACT_ID = mechelCi.planNightly(build)
                     }
                     if (prepare || params.RESTORE_COPY) {
@@ -247,9 +269,11 @@ git config --local core.longpaths true
                         if ((params.SETUP_TOOLKIT || params.INSTALL_EXTRA_EXTENSION || params.INSTALL_YAXUNIT) && !fileExists(env.MECHEL_TOOLKIT_EPF)) {
                             error("Для установки расширений нужна обработка ${env.MECHEL_TOOLKIT_EPF}.")
                         }
-                        if (smoke && !fileExists(env.MECHEL_SMOKE_CONFIG)) {
-                            error("Не найден файл плана дымовых тестов ${env.MECHEL_SMOKE_CONFIG}.")
-                        }
+                    }
+                    if (params.START_SMOKE_TESTS && !fileExists(env.MECHEL_SMOKE_CONFIG)) {
+                        error("Не найден файл настроек дымовых тестов ${env.MECHEL_SMOKE_CONFIG}. Проверьте plugins.yaxunitSmokeConfig в erp-automation.json.")
+                    }
+                    if (prepare || params.RESTORE_COPY || params.START_SMOKE_TESTS) {
                         dir(env.MECHEL_RUN_DIR) {
                             if (params.INSTALL_EXTRA_EXTENSION) {
                                 mechelCi.oneScript('Проверить сетевой файл расширения', env.MECHEL_ENTERPRISE_SCRIPT, 'check-extension-file')
@@ -319,10 +343,10 @@ git config --local core.longpaths true
                     }
                 }
 
-                stage('Подготовка ночной базы') {
+                stage('Подготовка и проверка ночной базы') {
                     when {
                         beforeOptions true
-                        expression { env.MECHEL_PREPARE_NIGHTLY == 'true' }
+                        expression { env.MECHEL_PREPARE_NIGHTLY == 'true' || params.START_SMOKE_TESTS }
                     }
                     options {
                         timeout(time: 165, unit: 'MINUTES')
@@ -415,7 +439,7 @@ git config --local core.longpaths true
                         }
 
                         stage('15/19 Дымовые тесты ERP') {
-                            when { expression { env.MECHEL_RUN_SMOKE == 'true' } }
+                            when { expression { params.START_SMOKE_TESTS } }
                             steps {
                                 script {
                                     mechelCi.checkpoint('smoke') { dir(env.MECHEL_RUN_DIR) {
