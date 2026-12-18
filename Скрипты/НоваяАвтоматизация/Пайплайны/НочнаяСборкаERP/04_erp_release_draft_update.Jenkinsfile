@@ -1,11 +1,134 @@
 @Library('1c-utils') _
 
-// Адрес появится после проверки параметров. Jenkins использует эту карту при входе в этап.
 def targetLockOptions = [variable: 'MECHEL_TARGET_LOCK']
 
 String draftWorkspaceName(String baseName) {
     def name = baseName?.trim()?.toUpperCase()
     return name ==~ /[A-Z_][A-Z0-9_]{0,127}/ ? name : 'invalid-parameter'
+}
+
+def prepareDraftParameters(Map targetLockOptions) {
+    def settings = mechelCi.loadSettings()
+    def draft = settings.drafts.find { it.name == draftWorkspaceName(params.BASE_NAME) }
+    if (!draft) {
+        error("Укажите в BASE_NAME одну из настроенных баз. Доступны ${settings.drafts.collect { it.name }.join(', ')}.")
+    }
+    def mode = params.ARTIFACT_SOURCE ?: 'dispatcher'
+    def source = params.SOURCE_BUILD?.trim() ?: ''
+    def branch = params.BRANCH_NAME?.trim() ?: 'develop'
+    if (mode == 'nightly' && !(source ==~ /[1-9][0-9]*/)) {
+        error('Для nightly укажите номер сборки 01 в SOURCE_BUILD.')
+    }
+    if (mode == 'branch' && (source || !mechelCi.isErpBranchNameValid(branch))) {
+        error('Для branch заполните корректный BRANCH_NAME и оставьте SOURCE_BUILD пустым.')
+    }
+    if (mode == 'develop' && source) {
+        error('Для develop оставьте SOURCE_BUILD пустым.')
+    }
+    def selection = mechelCi.fileSelection(params.LOAD_CF == true, params.LOAD_EXT == true)
+    if (selection == 'none' && !params.NEED_FIRST_MAINTENCE) {
+        error('Выберите LOAD_CF, LOAD_EXT или NEED_FIRST_MAINTENCE.')
+    }
+    mechelCi.nightlyWorkspace(draft.address, params.ENABLE_LOG)
+    targetLockOptions.resource = mechelCi.targetResource(env.MECHEL_RESTORE_TARGET)
+    def plan = [target: draft.address, draftId: draft.id, mode: mode, source: source, branch: branch,
+        selection: selection, backup: params.NEED_BACKUP != false, maintenance: params.NEED_FIRST_MAINTENCE == true,
+        update: params.START_UPDATE != false, version: settings.platformVersion,
+        repository: env.MECHEL_GIT_URL, artifactsRoot: settings.artifactsRoot]
+    env.MECHEL_RUN_DIR = mechelCi.openCheckpoint('mechel-draft', params.RESUME_BUILD, plan)
+    dir(env.MECHEL_RUN_DIR) { env.MECHEL_CONFIG_DIR = pwd() }
+    env.MECHEL_KEEP_BUILD_FILES = 'true'
+    env.MECHEL_ARTIFACT_SOURCE = mode
+    env.MECHEL_DRAFT_CONSUMER = draft.id
+    env.MECHEL_DRAFT_BASE_NAME = draft.name
+    env.MECHEL_BUILD_SELECTION = selection
+    if (mode == 'branch') {
+        env.MECHEL_ERP_BRANCH = branch
+        currentBuild.description = "${draft.address}. Сборка из ${branch}"
+    } else if (selection != 'none') {
+        def useLocal = mechelCi.checkpointDone('manifest')
+        dir(env.MECHEL_RUN_DIR) {
+            def job = mode == 'nightly' ? '01_erp_develop_build' : '03_erp_trigger_release_drafts'
+            def bundle
+            if (mode == 'develop' && !useLocal && !fileExists('nightly-build.json')) {
+                bundle = mechelCi.publishReadyDevelop(settings, [draft.id])
+                writeJSON file: 'nightly-build.json', json: bundle
+            } else {
+                bundle = mechelCi.readNightlyManifest(job, source, useLocal || mode == 'develop')
+            }
+            if (bundle.version >= 2 && !bundle.drafts.any { it.id == draft.id && it.address == draft.address }) {
+                error('Драфт отсутствует в манифесте комплекта или его id либо адрес изменились. Выберите новый комплект или branch.')
+            }
+            def available = bundle.draftSelection == 'both' ? 'both' : bundle.selection
+            if ((params.LOAD_CF && !(available in ['cf', 'both'])) ||
+                (params.LOAD_EXT && !(available in ['cfe', 'both']))) {
+                error('В комплекте выбранной сборки отсутствует запрошенная CF или CFE.')
+            }
+            env.MECHEL_ARTIFACT_ID = bundle.bundle
+            env.MECHEL_LOG_LEVEL = params.ENABLE_LOG || bundle.detailed ? 'DEBUG' : 'INFO'
+            env.MECHEL_BUNDLE_EXPECTED_SELECTION = available
+            currentBuild.description = mode == 'develop' ? "${draft.address}. Готовые файлы develop" :
+                "${draft.address}. Комплект develop #${bundle.build}"
+        }
+        mechelCi.checkpoint('manifest') {}
+    }
+}
+
+def prepareDraftFiles() {
+    def build = env.MECHEL_ARTIFACT_SOURCE == 'branch' && env.MECHEL_BUILD_SELECTION != 'none'
+    def id = mechelCi.planNightly(build)
+    def legacyCopy = env.MECHEL_ARTIFACT_ID && mechelCi.checkpointDone('fetched')
+    def copyCF = env.MECHEL_ARTIFACT_ID && !legacyCopy && (env.MECHEL_BUILD_SELECTION in ['cf', 'both'])
+    if (build || copyCF) {
+        env.MECHEL_WORK_FILES_ID = id
+        env.MECHEL_FILES_DIR = mechelCi.nightlyFilesDirectory(id, true)
+    }
+    if (env.MECHEL_ARTIFACT_ID) {
+        def completeSelection = env.MECHEL_ARTIFACT_SOURCE == 'develop' ||
+            env.MECHEL_BUILD_SELECTION == env.MECHEL_BUNDLE_EXPECTED_SELECTION
+        if (!legacyCopy) {
+            mechelCi.startBundleUse(env.MECHEL_DRAFT_CONSUMER, completeSelection)
+            mechelCi.oneScript('Проверить файлы драфта в сетевом комплекте', env.MECHEL_PREPARE_SCRIPT, 'check-bundle')
+            env.MECHEL_CFE_DIR = mechelCi.nightlyFilesDirectory(env.MECHEL_ARTIFACT_ID)
+            if (copyCF) {
+                env.MECHEL_DRAFT_CF_NAME = "${env.MECHEL_DRAFT_BASE_NAME}.cf"
+                withEnv(['MECHEL_BUILD_SELECTION=cf']) {
+                    mechelCi.oneScript('Скопировать CF в сетевую папку под именем драфт-базы', env.MECHEL_PREPARE_SCRIPT, 'fetch')
+                }
+            }
+        } else {
+            mechelCi.fetchNightlyFiles(env.MECHEL_DRAFT_CONSUMER, completeSelection)
+        }
+    }
+    def checkBackup = params.NEED_BACKUP != false && !mechelCi.checkpointDone('backup')
+    dir(env.MECHEL_RUN_DIR) {
+        if (checkBackup) {
+            mechelCi.archiveDraft('check', params.TOKEN)
+        }
+        env.MECHEL_EPF_FILE = params.NEED_FIRST_MAINTENCE ? env.MECHEL_DRAFT_EPF : ''
+        mechelCi.checkNightlyFiles(params.START_UPDATE && env.MECHEL_BUILD_SELECTION != 'none', env.MECHEL_EPF_FILE)
+        mechelCi.enterprise('check-login', 'Проверить параметры входа DataExchange', 'check-login.log', params.ENTERPRISE_PASSWORD)
+    }
+}
+
+def buildDraftFromBranch() {
+    def commitFile = "${env.MECHEL_RUN_DIR}/erp-commit.txt"
+    def commit = fileExists(commitFile) ? readFile(file: commitFile, encoding: 'UTF-8').trim() : ''
+    if (mechelCi.needsSelectedBuilds()) {
+        def checkedOut = mechelCi.checkoutErp(env.MECHEL_ERP_BRANCH, commit)
+        if (!commit) {
+            writeFile file: commitFile, text: checkedOut, encoding: 'UTF-8'
+        }
+        mechelCi.buildSelectedFiles("из ${env.MECHEL_ERP_BRANCH}")
+    }
+}
+
+def finishDraftUpdate() {
+    try {
+        mechelCi.removeNightlyWorkFiles()
+    } finally {
+        mechelCi.finishNightly()
+    }
 }
 
 pipeline {
@@ -61,109 +184,14 @@ pipeline {
 10/11 Первоначальная настройка драфт-базы
 11/11 Снятие блокировки базы'''
                         script {
-                            def settings = mechelCi.loadSettings()
-                            def draft = settings.drafts.find { it.name == draftWorkspaceName(params.BASE_NAME) }
-                            if (!draft) {
-                                error("Укажите в BASE_NAME одну из настроенных баз. Доступны ${settings.drafts.collect { it.name }.join(', ')}.")
-                            }
-                            def mode = params.ARTIFACT_SOURCE ?: 'dispatcher'
-                            def source = params.SOURCE_BUILD?.trim() ?: ''
-                            def branch = params.BRANCH_NAME?.trim() ?: 'develop'
-                            if (mode == 'nightly' && !(source ==~ /[1-9][0-9]*/)) {
-                                error('Для nightly укажите номер сборки 01 в SOURCE_BUILD.')
-                            }
-                            if (mode == 'branch' && (source || !mechelCi.isErpBranchNameValid(branch))) {
-                                error('Для branch заполните корректный BRANCH_NAME и оставьте SOURCE_BUILD пустым.')
-                            }
-                            if (mode == 'develop' && source) {
-                                error('Для develop оставьте SOURCE_BUILD пустым.')
-                            }
-                            def selection = mechelCi.fileSelection(params.LOAD_CF == true, params.LOAD_EXT == true)
-                            if (selection == 'none' && !params.NEED_FIRST_MAINTENCE) {
-                                error('Выберите LOAD_CF, LOAD_EXT или NEED_FIRST_MAINTENCE.')
-                            }
-                            mechelCi.nightlyWorkspace(draft.address, params.ENABLE_LOG)
-                            targetLockOptions.resource = mechelCi.targetResource(env.MECHEL_RESTORE_TARGET)
-                            def plan = [target: draft.address, draftId: draft.id, mode: mode, source: source, branch: branch,
-                                selection: selection, backup: params.NEED_BACKUP != false, maintenance: params.NEED_FIRST_MAINTENCE == true,
-                                update: params.START_UPDATE != false, version: settings.platformVersion,
-                                repository: env.MECHEL_GIT_URL, artifactsRoot: settings.artifactsRoot]
-                            env.MECHEL_RUN_DIR = mechelCi.openCheckpoint('mechel-draft', params.RESUME_BUILD, plan)
-                            dir(env.MECHEL_RUN_DIR) { env.MECHEL_CONFIG_DIR = pwd() }
-                            env.MECHEL_KEEP_BUILD_FILES = 'true'
-                            env.MECHEL_ARTIFACT_SOURCE = mode
-                            env.MECHEL_DRAFT_CONSUMER = draft.id
-                            env.MECHEL_DRAFT_BASE_NAME = draft.name
-                            env.MECHEL_BUILD_SELECTION = selection
-                            if (mode == 'branch') {
-                                env.MECHEL_ERP_BRANCH = branch
-                                currentBuild.description = "${draft.address}. Сборка из ${branch}"
-                            } else if (selection != 'none') {
-                                def useLocal = mechelCi.checkpointDone('manifest')
-                                dir(env.MECHEL_RUN_DIR) {
-                                    def job = mode == 'nightly' ? '01_erp_develop_build' : '03_erp_trigger_release_drafts'
-                                    def bundle
-                                    if (mode == 'develop' && !useLocal && !fileExists('nightly-build.json')) {
-                                        bundle = mechelCi.publishReadyDevelop(settings, [draft.id])
-                                        writeJSON file: 'nightly-build.json', json: bundle
-                                    } else {
-                                        bundle = mechelCi.readNightlyManifest(job, source, useLocal || mode == 'develop')
-                                    }
-                                    if (bundle.version >= 2 && !bundle.drafts.any { it.id == draft.id && it.address == draft.address }) {
-                                        error('Драфт отсутствует в манифесте комплекта или его id либо адрес изменились. Выберите новый комплект или branch.')
-                                    }
-                                    def available = bundle.draftSelection == 'both' ? 'both' : bundle.selection
-                                    if ((params.LOAD_CF && !(available in ['cf', 'both'])) ||
-                                        (params.LOAD_EXT && !(available in ['cfe', 'both']))) {
-                                        error('В комплекте выбранной сборки отсутствует запрошенная CF или CFE.')
-                                    }
-                                    env.MECHEL_ARTIFACT_ID = bundle.bundle
-                                    env.MECHEL_LOG_LEVEL = params.ENABLE_LOG || bundle.detailed ? 'DEBUG' : 'INFO'
-                                    env.MECHEL_BUNDLE_EXPECTED_SELECTION = available
-                                    currentBuild.description = mode == 'develop' ? "${draft.address}. Готовые файлы develop" :
-                                        "${draft.address}. Комплект develop #${bundle.build}"
-                                }
-                                mechelCi.checkpoint('manifest') {}
-                            }
+                            prepareDraftParameters(targetLockOptions)
                         }
                     }
                 }
                 stage('2/11 Подготовка платформы и файлов') {
                     steps {
                         script {
-                            def build = env.MECHEL_ARTIFACT_SOURCE == 'branch' && env.MECHEL_BUILD_SELECTION != 'none'
-                            def id = mechelCi.planNightly(build)
-                            def legacyCopy = env.MECHEL_ARTIFACT_ID && mechelCi.checkpointDone('fetched')
-                            def copyCF = env.MECHEL_ARTIFACT_ID && !legacyCopy && (env.MECHEL_BUILD_SELECTION in ['cf', 'both'])
-                            if (build || copyCF) {
-                                env.MECHEL_WORK_FILES_ID = id
-                                env.MECHEL_FILES_DIR = mechelCi.nightlyFilesDirectory(id, true)
-                            }
-                            if (env.MECHEL_ARTIFACT_ID) {
-                                def completeSelection = env.MECHEL_BUILD_SELECTION == env.MECHEL_BUNDLE_EXPECTED_SELECTION
-                                if (!legacyCopy) {
-                                    mechelCi.startBundleUse(env.MECHEL_DRAFT_CONSUMER, completeSelection)
-                                    mechelCi.oneScript('Проверить файлы драфта в сетевом комплекте', env.MECHEL_PREPARE_SCRIPT, 'check-bundle')
-                                    env.MECHEL_CFE_DIR = mechelCi.nightlyFilesDirectory(env.MECHEL_ARTIFACT_ID)
-                                    if (copyCF) {
-                                        env.MECHEL_DRAFT_CF_NAME = "${env.MECHEL_DRAFT_BASE_NAME}.cf"
-                                        withEnv(['MECHEL_BUILD_SELECTION=cf']) {
-                                            mechelCi.oneScript('Скопировать CF в сетевую папку под именем драфт-базы', env.MECHEL_PREPARE_SCRIPT, 'fetch')
-                                        }
-                                    }
-                                } else {
-                                    mechelCi.fetchNightlyFiles(env.MECHEL_DRAFT_CONSUMER, completeSelection)
-                                }
-                            }
-                            def checkBackup = params.NEED_BACKUP != false && !mechelCi.checkpointDone('backup')
-                            dir(env.MECHEL_RUN_DIR) {
-                                if (checkBackup) {
-                                    mechelCi.archiveDraft('check', params.TOKEN)
-                                }
-                                env.MECHEL_EPF_FILE = params.NEED_FIRST_MAINTENCE ? env.MECHEL_DRAFT_EPF : ''
-                                mechelCi.checkNightlyFiles(params.START_UPDATE && env.MECHEL_BUILD_SELECTION != 'none', env.MECHEL_EPF_FILE)
-                                mechelCi.enterprise('check-login', 'Проверить параметры входа DataExchange', 'check-login.log', params.ENTERPRISE_PASSWORD)
-                            }
+                            prepareDraftFiles()
                         }
                     }
                 }
@@ -171,15 +199,7 @@ pipeline {
                     when { expression { env.MECHEL_ARTIFACT_SOURCE == 'branch' && env.MECHEL_BUILD_SELECTION != 'none' } }
                     steps {
                         script {
-                            def commitFile = "${env.MECHEL_RUN_DIR}/erp-commit.txt"
-                            def commit = fileExists(commitFile) ? readFile(file: commitFile, encoding: 'UTF-8').trim() : ''
-                            if (mechelCi.needsSelectedBuilds()) {
-                                def checkedOut = mechelCi.checkoutErp(env.MECHEL_ERP_BRANCH, commit)
-                                if (!commit) {
-                                    writeFile file: commitFile, text: checkedOut, encoding: 'UTF-8'
-                                }
-                                mechelCi.buildSelectedFiles("из ${env.MECHEL_ERP_BRANCH}")
-                            }
+                            buildDraftFromBranch()
                         }
                     }
                     post {
@@ -306,11 +326,7 @@ pipeline {
                 }
                 cleanup {
                     script {
-                        try {
-                            mechelCi.removeNightlyWorkFiles()
-                        } finally {
-                            mechelCi.finishNightly()
-                        }
+                        finishDraftUpdate()
                     }
                 }
             }

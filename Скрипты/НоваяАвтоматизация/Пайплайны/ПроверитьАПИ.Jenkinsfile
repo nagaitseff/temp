@@ -156,6 +156,78 @@ def checkNightlySessions(String target) {
     archiveArtifacts artifacts: reportPath
 }
 
+def runApiCheck() {
+    def scope = params.CHECK_SCOPE ?: 'base'
+    def checkWinHttp = scope in ['winhttp', 'winhttp-default']
+    def checkBase = scope in ['base', 'winhttp-base']
+    def compareClients = scope == 'compare'
+    def testBase = checkBase ? params.MECHEL_TEST_INFOBASE?.trim() : ''
+    if (checkBase && !testBase) {
+        error('Заполните MECHEL_TEST_INFOBASE.')
+    }
+    if (checkBase && !params.TOKEN) {
+        error('Выберите Secret text в параметре TOKEN.')
+    }
+
+    def checks = checkBase ? 'доступ к публикации и чтение блокировки' : 'доступ к публикации'
+    if (compareClients) {
+        checks = 'доступ к публикации через curl.exe и OneScript'
+    } else if (checkWinHttp) {
+        checks = 'доступ к публикации через WinHTTP'
+    } else if (scope == 'winhttp-base') {
+        checks = 'чтение блокировки через WinHTTP в mechel'
+    } else if (scope == 'sessions') {
+        checks = 'чтение сеансов кластера ночной базы'
+    }
+    currentBuild.description = checkBase ? "${scope}. ${testBase}" : scope
+    mechelCi.info("Агент ${env.NODE_NAME}. CHECK_SCOPE=${scope}. Проверяем ${checks}.")
+
+    mechelCi.info('Загружаем общие настройки ERP. Общий лимит 2 минуты.')
+    def settings = timeout(time: 2, unit: 'MINUTES') {
+        mechelCi.loadSettings()
+    }
+    if (scope == 'sessions') {
+        timeout(time: 3, unit: 'MINUTES') {
+            checkNightlySessions(settings.nightly.target)
+        }
+        return
+    }
+    if (checkWinHttp) {
+        timeout(time: 1, unit: 'MINUTES') {
+            checkPublicationWithWinHttp(scope)
+        }
+        return
+    }
+    if (compareClients) {
+        timeout(time: 1, unit: 'MINUTES') {
+            comparePublicationWithCurl()
+        }
+    }
+    def scriptPath = env.MECHEL_DIAGNOSTIC_SCRIPT
+    mechelCi.info("Запускаем OneScript. Скрипт ${scriptPath}. Лимит 5 минут.")
+    timeout(time: 5, unit: 'MINUTES') {
+        if (!fileExists(scriptPath)) {
+            error("На агенте не найден ${scriptPath}. Скопируйте агентский ПроверитьАПИ.os в каталог скриптов.")
+        }
+        def diagnosticEnv = ['MECHEL_TEST_INFOBASE=' + testBase]
+        if (scope == 'winhttp-base') {
+            diagnosticEnv.add('MECHEL_API_TRANSPORT=winhttp')
+        } else if (compareClients) {
+            diagnosticEnv.add('MECHEL_API_TRANSPORT=http')
+        }
+        withEnv(diagnosticEnv) {
+            if (!checkBase) {
+                mechelCi.oneScript('Проверить API оркестратора', scriptPath)
+            } else {
+                withCredentials([string(credentialsId: params.TOKEN, variable: 'MECHEL_API_TOKEN')]) {
+                    mechelCi.oneScript('Проверить API оркестратора', scriptPath)
+                }
+            }
+        }
+    }
+    mechelCi.info("Проверка CHECK_SCOPE=${scope} завершена успешно.")
+}
+
 pipeline {
     agent none
 
@@ -187,75 +259,7 @@ pipeline {
 
             steps {
                 script {
-                    def scope = params.CHECK_SCOPE ?: 'base'
-                    def checkWinHttp = scope in ['winhttp', 'winhttp-default']
-                    def checkBase = scope in ['base', 'winhttp-base']
-                    def compareClients = scope == 'compare'
-                    def testBase = checkBase ? params.MECHEL_TEST_INFOBASE?.trim() : ''
-                    if (checkBase && !testBase) {
-                        error('Заполните MECHEL_TEST_INFOBASE.')
-                    }
-                    if (checkBase && !params.TOKEN) {
-                        error('Выберите Secret text в параметре TOKEN.')
-                    }
-
-                    def checks = checkBase ? 'доступ к публикации и чтение блокировки' : 'доступ к публикации'
-                    if (compareClients) {
-                        checks = 'доступ к публикации через curl.exe и OneScript'
-                    } else if (checkWinHttp) {
-                        checks = 'доступ к публикации через WinHTTP'
-                    } else if (scope == 'winhttp-base') {
-                        checks = 'чтение блокировки через WinHTTP в mechel'
-                    } else if (scope == 'sessions') {
-                        checks = 'чтение сеансов кластера ночной базы'
-                    }
-                    currentBuild.description = checkBase ? "${scope}. ${testBase}" : scope
-                    mechelCi.info("Агент ${env.NODE_NAME}. CHECK_SCOPE=${scope}. Проверяем ${checks}.")
-
-                    mechelCi.info('Загружаем общие настройки ERP. Общий лимит 2 минуты.')
-                    def settings = timeout(time: 2, unit: 'MINUTES') {
-                        mechelCi.loadSettings()
-                    }
-                    if (scope == 'sessions') {
-                        timeout(time: 3, unit: 'MINUTES') {
-                            checkNightlySessions(settings.nightly.target)
-                        }
-                        return
-                    }
-                    if (checkWinHttp) {
-                        timeout(time: 1, unit: 'MINUTES') {
-                            checkPublicationWithWinHttp(scope)
-                        }
-                        return
-                    }
-                    if (compareClients) {
-                        timeout(time: 1, unit: 'MINUTES') {
-                            comparePublicationWithCurl()
-                        }
-                    }
-                    def scriptPath = env.MECHEL_DIAGNOSTIC_SCRIPT
-                    mechelCi.info("Запускаем OneScript. Скрипт ${scriptPath}. Лимит 5 минут.")
-                    timeout(time: 5, unit: 'MINUTES') {
-                        if (!fileExists(scriptPath)) {
-                            error("На агенте не найден ${scriptPath}. Скопируйте агентский ПроверитьАПИ.os в каталог скриптов.")
-                        }
-                        def diagnosticEnv = ['MECHEL_TEST_INFOBASE=' + testBase]
-                        if (scope == 'winhttp-base') {
-                            diagnosticEnv.add('MECHEL_API_TRANSPORT=winhttp')
-                        } else if (compareClients) {
-                            diagnosticEnv.add('MECHEL_API_TRANSPORT=http')
-                        }
-                        withEnv(diagnosticEnv) {
-                            if (!checkBase) {
-                                mechelCi.oneScript('Проверить API оркестратора', scriptPath)
-                            } else {
-                                withCredentials([string(credentialsId: params.TOKEN, variable: 'MECHEL_API_TOKEN')]) {
-                                    mechelCi.oneScript('Проверить API оркестратора', scriptPath)
-                                }
-                            }
-                        }
-                    }
-                    mechelCi.info("Проверка CHECK_SCOPE=${scope} завершена успешно.")
+                    runApiCheck()
                 }
             }
             post {

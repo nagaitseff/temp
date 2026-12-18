@@ -131,8 +131,201 @@ String normalizeInfobaseAddress(String input, String parameter) {
     return address
 }
 
-// Адрес появится после проверки параметров. Jenkins использует эту карту при входе в этап.
 def targetLockOptions = [variable: 'MECHEL_TARGET_LOCK']
+
+def prepareUniversalParameters(Map targetLockOptions) {
+    mechelCi.loadSettings()
+    // Старые запуски могли сохранять RESTORE_MODE=restore.
+    def mode = params.RESTORE_MODE == 'restore' ? 'prepare' : (params.RESTORE_MODE ?: 'prepare')
+    def restoreCopy = mode == 'prepare' && params.RESTORE_COPY
+    def guid = params.RESTORE_GUID?.trim() ?: ''
+    def waitMinutes = params.WAIT_TIMEOUT_MINUTES?.trim()
+    env.MECHEL_RESTORE_MODE = restoreCopy ? 'restore' : mode
+    env.MECHEL_LOG_LEVEL = params.VERBOSE_LOG ? 'DEBUG' : 'INFO'
+    if (!params.TOKEN) {
+        error('Выберите Secret Text в параметре TOKEN.')
+    }
+    if ((mode == 'wait' || restoreCopy) &&
+        (!waitMinutes || !(waitMinutes ==~ /[1-9][0-9]*/) || !waitMinutes.isInteger())) {
+        error('WAIT_TIMEOUT_MINUTES должен быть положительным целым числом.')
+    }
+    if (!fileExists(env.OSCRIPT_PATH)) {
+        error("OneScript не найден по пути ${env.OSCRIPT_PATH}.")
+    }
+    if ((mode == 'wait' || restoreCopy) && !fileExists(env.MECHEL_RESTORE_SCRIPT)) {
+        error('Проверьте наличие ВосстановитьИБ.os на агенте.')
+    }
+
+    env.MECHEL_RESTORE_WAIT_MINUTES = waitMinutes ?: ''
+    env.MECHEL_RESTORE_GUID = guid
+    if (mode == 'wait') {
+        if (params.RESUME_BUILD?.trim()) {
+            error('Для опроса заявки заполните RESTORE_GUID и оставьте RESUME_BUILD пустым. Для продолжения сборки выберите prepare.')
+        }
+        if (!(guid ==~ /(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/)) {
+            error('В режиме wait укажите GUID существующей заявки в RESTORE_GUID.')
+        }
+        currentBuild.description = "Опрос заявки ${guid}"
+        mechelCi.info("Режим wait. Проверяем заявку ${guid}, ожидание до ${waitMinutes} мин.")
+        return
+    }
+    if (mode != 'prepare' || guid) {
+        error('Для подготовки базы выберите prepare и оставьте RESTORE_GUID пустым.')
+    }
+
+    def installCF = params.INSTALL_CF != false
+    def installMechel = params.INSTALL_MECHEL != false
+    def setupToolkit = params.SETUP_TOOLKIT != false
+    def installExtra = params.INSTALL_EXTRA_EXTENSION == true
+    def update = params.RUN_MONOPOLY_UPDATE != false
+    def build = installCF || installMechel
+    def createUsers = params.CREATE_USERS != false
+    if (!restoreCopy && !build && !createUsers && !setupToolkit && !installExtra && !update) {
+        error('Выберите хотя бы одно действие для базы. Для проверки доступа запустите отдельную джобу проверки API.')
+    }
+    def target = mechelCi.baseAddress(normalizeInfobaseAddress(params.TARGET_INFOBASE, 'TARGET_INFOBASE'), 'TARGET_INFOBASE')
+    def branch = params.BRANCH_NAME?.trim() ?: 'develop'
+    def enterpriseUser = params.ENTERPRISE_USER?.trim()
+    if (restoreCopy && !params.CONFIRM_TARGET) {
+        error('При RESTORE_COPY сверьте выбранный источник и TARGET_INFOBASE и отметьте CONFIRM_TARGET.')
+    }
+    if ((build || params.CREATE_USERS != false) && !mechelCi.isErpBranchNameValid(branch)) {
+        error('Укажите корректное имя ветки в BRANCH_NAME, например hotfix/2.5.27.107.')
+    }
+    if (!enterpriseUser || !params.ENTERPRISE_PASSWORD) {
+        error('Укажите ENTERPRISE_USER и выберите Secret Text в ENTERPRISE_PASSWORD.')
+    }
+    if (!fileExists(env.MECHEL_ENTERPRISE_SCRIPT) || !fileExists(env.MECHEL_LOCK_SCRIPT)) {
+        error("На агенте нужны ${env.MECHEL_ENTERPRISE_SCRIPT} и ${env.MECHEL_LOCK_SCRIPT}.")
+    }
+    if (build && (!fileExists(env.MECHEL_BUILD_SCRIPT) || !fileExists(env.MECHEL_IBCMD_EXE))) {
+        error("Для сборки нужны ${env.MECHEL_BUILD_SCRIPT} и ${env.MECHEL_IBCMD_EXE}.")
+    }
+    if (update && !fileExists(env.MECHEL_UPDATE_EPF)) {
+        error('Для монопольного обновления нужна обработка vanessa-runner ЗакрытьПредприятие.epf на агенте.')
+    }
+    if (setupToolkit || installExtra) {
+        resolveToolkitFiles()
+    }
+    if (installExtra) {
+        env.MECHEL_EXTENSION_NAME = params.EXTRA_EXTENSION_NAME?.trim() ?: ''
+        env.MECHEL_EXTENSION_FILE = params.EXTRA_EXTENSION_PATH?.trim() ?: ''
+        if ((installMechel && env.MECHEL_EXTENSION_NAME.equalsIgnoreCase('Mechel')) ||
+            (setupToolkit && env.MECHEL_EXTENSION_NAME.equalsIgnoreCase('InfostartToolkitCORP'))) {
+            error('Одно расширение должно быть выбрано только в одном параметре установки.')
+        }
+        env.MECHEL_SKIP_EXTRA_EXTENSION_APPLICABILITY = (params.SKIP_EXTRA_EXTENSION_APPLICABILITY == true).toString()
+        mechelCi.oneScript('Проверить сетевой файл расширения', env.MECHEL_ENTERPRISE_SCRIPT, 'check-extension-file')
+    }
+
+    env.MECHEL_RESTORE_TARGET = target
+    targetLockOptions.resource = mechelCi.targetResource(target)
+    env.MECHEL_ENTERPRISE_USER = enterpriseUser
+    env.MECHEL_ERP_BRANCH = branch
+    env.MECHEL_BUILD_SELECTION = build ? mechelCi.fileSelection(installCF, installMechel) : ''
+    currentBuild.description = "Подготовка ${target}"
+    def actions = [restoreCopy ? 'восстановление копии' : '', createUsers ? 'создание пользователей' : '',
+        installCF ? 'сборка и установка CF' : '', installMechel ? 'сборка и установка Mechel' : '',
+        setupToolkit ? 'настройка Toolkit' : '', installExtra ? 'установка дополнительного расширения' : '',
+        update ? 'монопольное обновление' : ''].findAll { it }
+    mechelCi.info("Приемник ${target}. Запланировано: ${actions.join(', ')}.")
+    if (restoreCopy) {
+        def preset = params.SOURCE_INFOBASE_PRESET?.trim()
+        def usePreset = preset && preset != 'Ввести вручную'
+        def sourceParameter = usePreset ? 'SOURCE_INFOBASE_PRESET' : 'SOURCE_INFOBASE'
+        def source = normalizeInfobaseAddress(usePreset ? preset : params.SOURCE_INFOBASE, sourceParameter)
+        if (!source) {
+            error('Выберите источник в SOURCE_INFOBASE_PRESET или заполните SOURCE_INFOBASE.')
+        }
+        if (source.equalsIgnoreCase(target)) {
+            error('Источник и приёмник совпадают. Укажите разные базы.')
+        }
+        env.MECHEL_RESTORE_SOURCE = source
+        def freshCopy = params.DIFF_COPY == true
+        env.MECHEL_RESTORE_MAKE_COPY = freshCopy ? '1' : '0'
+        currentBuild.description = "${source} → ${target}"
+        runRestoreScript('check', 'Проверка источника и защиты базы-приёмника')
+        echo(freshCopy ? 'Для восстановления будет запрошена свежая копия источника.' :
+                         'Для восстановления используется доступная копия источника.')
+    } else {
+        echo "Подготовка существующей базы ${target} без восстановления."
+    }
+    def plan = [
+        target: target, source: env.MECHEL_RESTORE_SOURCE ?: '',
+        makeCopy: restoreCopy && params.DIFF_COPY == true, branch: branch, user: enterpriseUser,
+        files: env.MECHEL_BUILD_SELECTION, createUsers: params.CREATE_USERS != false,
+        toolkit: setupToolkit, update: update, platform: env.MECHEL_1C_EXE, repository: env.MECHEL_GIT_URL,
+        extension: installExtra ? [name: env.MECHEL_EXTENSION_NAME, file: env.MECHEL_EXTENSION_FILE,
+            skipCheck: params.SKIP_EXTRA_EXTENSION_APPLICABILITY == true] : [:]
+    ]
+    def runDir = mechelCi.openCheckpoint('mechel-restore', params.RESUME_BUILD, plan)
+    env.MECHEL_RUN_DIR = runDir
+    dir(runDir) { env.MECHEL_CONFIG_DIR = pwd() }
+    env.MECHEL_RESTORE_GUID_FILE = "${pwd()}/${runDir}/restore-guid.txt"
+    runEnterpriseScript('check-login', 'Проверить адрес базы, клиент 1С и параметры входа')
+}
+
+def createRestoreRequest() {
+    if (!fileExists(env.MECHEL_RESTORE_GUID_FILE)) {
+        mechelCi.lock('check-free', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.VERBOSE_LOG == true)
+        runRestoreScript('create', 'Отправить заявку в оркестратор')
+    } else {
+        mechelCi.info('Заявка уже создана исходной сборкой.')
+    }
+    env.MECHEL_RESTORE_GUID = readFile(file: env.MECHEL_RESTORE_GUID_FILE, encoding: 'UTF-8').trim()
+    if (!(env.MECHEL_RESTORE_GUID ==~ /(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/)) {
+        error('В исходной сборке сохранен некорректный GUID. Проверьте заявку в оркестраторе.')
+    }
+    currentBuild.description += " | ${env.MECHEL_RESTORE_GUID}"
+}
+
+def prepareUniversalRevision() {
+    def commitFile = "${env.MECHEL_RUN_DIR}/erp-commit.txt"
+    def commit = fileExists(commitFile) ? readFile(file: commitFile, encoding: 'UTF-8').trim() : ''
+    def missingFiles = mechelCi.needsSelectedBuilds()
+    if (missingFiles || (params.CREATE_USERS != false && !mechelCi.checkpointDone('users'))) {
+        def checkedOut = mechelCi.checkoutErp(env.MECHEL_ERP_BRANCH, commit)
+        if (!commit) {
+            writeFile file: commitFile, text: checkedOut, encoding: 'UTF-8'
+        }
+        if (params.CREATE_USERS != false && !mechelCi.checkpointDone('users')) {
+            runEnterpriseScript('check', 'Проверить fm_release.epf из выбранной ветки')
+        }
+    }
+}
+
+def buildUniversalFiles() {
+    try {
+        mechelCi.buildSelectedFiles('из XML')
+    } catch (Throwable failure) {
+        runBuildScript('cleanup', 'Удалить временные файловые базы сборки')
+        throw failure
+    }
+}
+
+def createUniversalUsers() {
+    try {
+        timeout(time: 30, unit: 'MINUTES') {
+            mechelCi.checkpoint('users') { runClientStep('run', 'Выполнить fm_release.epf в 1С:Предприятии', 'fm-release.log') }
+        }
+    } catch (Throwable failure) {
+        echo 'Проверьте лог выполнения обработки fm-release.log.'
+        throw failure
+    }
+}
+
+def finishUniversalRun() {
+    catchError(buildResult: 'FAILURE', catchInterruptions: false) {
+        if (env.MECHEL_RUN_DIR && mechelCi.checkpointDone('complete')) {
+            removeBuildFiles()
+        } else if (env.MECHEL_RUN_DIR) {
+            echo "Для продолжения укажите RESUME_BUILD=${env.MECHEL_LOCK_BUILD_NUMBER} на том же агенте."
+        }
+        mechelCi.reportLockState()
+    }
+    sendBuildNotification()
+    mechelCi.removeSettingsSnapshot()
+}
 
 pipeline {
     agent { label "${params.LABEL}" }
@@ -236,135 +429,7 @@ pipeline {
 14/15 Права Infostart Toolkit
 15/15 Снятие блокировки базы-приемника'''
                 script {
-                    mechelCi.loadSettings()
-                    // Для настроек, сохранённых прежним Jenkinsfile.
-                    def mode = params.RESTORE_MODE == 'restore' ? 'prepare' : (params.RESTORE_MODE ?: 'prepare')
-                    def restoreCopy = mode == 'prepare' && params.RESTORE_COPY
-                    def guid = params.RESTORE_GUID?.trim() ?: ''
-                    def waitMinutes = params.WAIT_TIMEOUT_MINUTES?.trim()
-                    env.MECHEL_RESTORE_MODE = restoreCopy ? 'restore' : mode
-                    env.MECHEL_LOG_LEVEL = params.VERBOSE_LOG ? 'DEBUG' : 'INFO'
-                    if (!params.TOKEN) {
-                        error('Выберите Secret Text в параметре TOKEN.')
-                    }
-                    if ((mode == 'wait' || restoreCopy) &&
-                        (!waitMinutes || !(waitMinutes ==~ /[1-9][0-9]*/) || !waitMinutes.isInteger())) {
-                        error('WAIT_TIMEOUT_MINUTES должен быть положительным целым числом.')
-                    }
-                    if (!fileExists(env.OSCRIPT_PATH)) {
-                        error("OneScript не найден по пути ${env.OSCRIPT_PATH}.")
-                    }
-                    if ((mode == 'wait' || restoreCopy) && !fileExists(env.MECHEL_RESTORE_SCRIPT)) {
-                        error('Проверьте наличие ВосстановитьИБ.os на агенте.')
-                    }
-
-                    env.MECHEL_RESTORE_WAIT_MINUTES = waitMinutes ?: ''
-                    env.MECHEL_RESTORE_GUID = guid
-                    if (mode == 'wait') {
-                        if (params.RESUME_BUILD?.trim()) {
-                            error('Для опроса заявки заполните RESTORE_GUID и оставьте RESUME_BUILD пустым. Для продолжения сборки выберите prepare.')
-                        }
-                        if (!(guid ==~ /(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/)) {
-                            error('В режиме wait укажите GUID существующей заявки в RESTORE_GUID.')
-                        }
-                        currentBuild.description = "Опрос заявки ${guid}"
-                        mechelCi.info("Режим wait. Проверяем заявку ${guid}, ожидание до ${waitMinutes} мин.")
-                        return
-                    }
-                    if (mode != 'prepare' || guid) {
-                        error('Для подготовки базы выберите prepare и оставьте RESTORE_GUID пустым.')
-                    }
-
-                    def installCF = params.INSTALL_CF != false
-                    def installMechel = params.INSTALL_MECHEL != false
-                    def setupToolkit = params.SETUP_TOOLKIT != false
-                    def installExtra = params.INSTALL_EXTRA_EXTENSION == true
-                    def update = params.RUN_MONOPOLY_UPDATE != false
-                    def build = installCF || installMechel
-                    def createUsers = params.CREATE_USERS != false
-                    if (!restoreCopy && !build && !createUsers && !setupToolkit && !installExtra && !update) {
-                        error('Выберите хотя бы одно действие для базы. Для проверки доступа запустите отдельную джобу проверки API.')
-                    }
-                    def target = mechelCi.baseAddress(normalizeInfobaseAddress(params.TARGET_INFOBASE, 'TARGET_INFOBASE'), 'TARGET_INFOBASE')
-                    def branch = params.BRANCH_NAME?.trim() ?: 'develop'
-                    def enterpriseUser = params.ENTERPRISE_USER?.trim()
-                    if (restoreCopy && !params.CONFIRM_TARGET) {
-                        error('При RESTORE_COPY сверьте выбранный источник и TARGET_INFOBASE и отметьте CONFIRM_TARGET.')
-                    }
-                    if ((build || params.CREATE_USERS != false) && !mechelCi.isErpBranchNameValid(branch)) {
-                        error('Укажите корректное имя ветки в BRANCH_NAME, например hotfix/2.5.27.107.')
-                    }
-                    if (!enterpriseUser || !params.ENTERPRISE_PASSWORD) {
-                        error('Укажите ENTERPRISE_USER и выберите Secret Text в ENTERPRISE_PASSWORD.')
-                    }
-                    if (!fileExists(env.MECHEL_ENTERPRISE_SCRIPT) || !fileExists(env.MECHEL_LOCK_SCRIPT)) {
-                        error("На агенте нужны ${env.MECHEL_ENTERPRISE_SCRIPT} и ${env.MECHEL_LOCK_SCRIPT}.")
-                    }
-                    if (build && (!fileExists(env.MECHEL_BUILD_SCRIPT) || !fileExists(env.MECHEL_IBCMD_EXE))) {
-                        error("Для сборки нужны ${env.MECHEL_BUILD_SCRIPT} и ${env.MECHEL_IBCMD_EXE}.")
-                    }
-                    if (update && !fileExists(env.MECHEL_UPDATE_EPF)) {
-                        error('Для монопольного обновления нужна обработка vanessa-runner ЗакрытьПредприятие.epf на агенте.')
-                    }
-                    if (setupToolkit || installExtra) {
-                        resolveToolkitFiles()
-                    }
-                    if (installExtra) {
-                        env.MECHEL_EXTENSION_NAME = params.EXTRA_EXTENSION_NAME?.trim() ?: ''
-                        env.MECHEL_EXTENSION_FILE = params.EXTRA_EXTENSION_PATH?.trim() ?: ''
-                        if ((installMechel && env.MECHEL_EXTENSION_NAME.equalsIgnoreCase('Mechel')) ||
-                            (setupToolkit && env.MECHEL_EXTENSION_NAME.equalsIgnoreCase('InfostartToolkitCORP'))) {
-                            error('Одно расширение должно быть выбрано только в одном параметре установки.')
-                        }
-                        env.MECHEL_SKIP_EXTRA_EXTENSION_APPLICABILITY = (params.SKIP_EXTRA_EXTENSION_APPLICABILITY == true).toString()
-                        mechelCi.oneScript('Проверить сетевой файл расширения', env.MECHEL_ENTERPRISE_SCRIPT, 'check-extension-file')
-                    }
-
-                    env.MECHEL_RESTORE_TARGET = target
-                    targetLockOptions.resource = mechelCi.targetResource(target)
-                    env.MECHEL_ENTERPRISE_USER = enterpriseUser
-                    env.MECHEL_ERP_BRANCH = branch
-                    env.MECHEL_BUILD_SELECTION = build ? mechelCi.fileSelection(installCF, installMechel) : ''
-                    currentBuild.description = "Подготовка ${target}"
-                    def actions = [restoreCopy ? 'восстановление копии' : '', createUsers ? 'создание пользователей' : '',
-                        installCF ? 'сборка и установка CF' : '', installMechel ? 'сборка и установка Mechel' : '',
-                        setupToolkit ? 'настройка Toolkit' : '', installExtra ? 'установка дополнительного расширения' : '',
-                        update ? 'монопольное обновление' : ''].findAll { it }
-                    mechelCi.info("Приемник ${target}. Запланировано: ${actions.join(', ')}.")
-                    if (restoreCopy) {
-                        def preset = params.SOURCE_INFOBASE_PRESET?.trim()
-                        def usePreset = preset && preset != 'Ввести вручную'
-                        def sourceParameter = usePreset ? 'SOURCE_INFOBASE_PRESET' : 'SOURCE_INFOBASE'
-                        def source = normalizeInfobaseAddress(usePreset ? preset : params.SOURCE_INFOBASE, sourceParameter)
-                        if (!source) {
-                            error('Выберите источник в SOURCE_INFOBASE_PRESET или заполните SOURCE_INFOBASE.')
-                        }
-                        if (source.equalsIgnoreCase(target)) {
-                            error('Источник и приёмник совпадают. Укажите разные базы.')
-                        }
-                        env.MECHEL_RESTORE_SOURCE = source
-                        def freshCopy = params.DIFF_COPY == true
-                        env.MECHEL_RESTORE_MAKE_COPY = freshCopy ? '1' : '0'
-                        currentBuild.description = "${source} → ${target}"
-                        runRestoreScript('check', 'Проверка источника и защиты базы-приёмника')
-                        echo(freshCopy ? 'Для восстановления будет запрошена свежая копия источника.' :
-                                         'Для восстановления используется доступная копия источника.')
-                    } else {
-                        echo "Подготовка существующей базы ${target} без восстановления."
-                    }
-                    def plan = [
-                        target: target, source: env.MECHEL_RESTORE_SOURCE ?: '',
-                        makeCopy: restoreCopy && params.DIFF_COPY == true, branch: branch, user: enterpriseUser,
-                        files: env.MECHEL_BUILD_SELECTION, createUsers: params.CREATE_USERS != false,
-                        toolkit: setupToolkit, update: update, platform: env.MECHEL_1C_EXE, repository: env.MECHEL_GIT_URL,
-                        extension: installExtra ? [name: env.MECHEL_EXTENSION_NAME, file: env.MECHEL_EXTENSION_FILE,
-                            skipCheck: params.SKIP_EXTRA_EXTENSION_APPLICABILITY == true] : [:]
-                    ]
-                    def runDir = mechelCi.openCheckpoint('mechel-restore', params.RESUME_BUILD, plan)
-                    env.MECHEL_RUN_DIR = runDir
-                    dir(runDir) { env.MECHEL_CONFIG_DIR = pwd() }
-                    env.MECHEL_RESTORE_GUID_FILE = "${pwd()}/${runDir}/restore-guid.txt"
-                    runEnterpriseScript('check-login', 'Проверить адрес базы, клиент 1С и параметры входа')
+                    prepareUniversalParameters(targetLockOptions)
                 }
             }
         }
@@ -392,17 +457,7 @@ pipeline {
                     when { expression { env.MECHEL_RESTORE_MODE == 'restore' } }
                     steps {
                         script {
-                            if (!fileExists(env.MECHEL_RESTORE_GUID_FILE)) {
-                                mechelCi.lock('check-free', env.MECHEL_RESTORE_TARGET, params.TOKEN, params.VERBOSE_LOG == true)
-                                runRestoreScript('create', 'Отправить заявку в оркестратор')
-                            } else {
-                                mechelCi.info('Заявка уже создана исходной сборкой.')
-                            }
-                            env.MECHEL_RESTORE_GUID = readFile(file: env.MECHEL_RESTORE_GUID_FILE, encoding: 'UTF-8').trim()
-                            if (!(env.MECHEL_RESTORE_GUID ==~ /(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/)) {
-                                error('В исходной сборке сохранен некорректный GUID. Проверьте заявку в оркестраторе.')
-                            }
-                            currentBuild.description += " | ${env.MECHEL_RESTORE_GUID}"
+                            createRestoreRequest()
                         }
                     }
                 }
@@ -435,18 +490,7 @@ pipeline {
                     when { expression { env.MECHEL_BUILD_SELECTION || params.CREATE_USERS != false } }
                     steps {
                         script {
-                            def commitFile = "${env.MECHEL_RUN_DIR}/erp-commit.txt"
-                            def commit = fileExists(commitFile) ? readFile(file: commitFile, encoding: 'UTF-8').trim() : ''
-                            def missingFiles = mechelCi.needsSelectedBuilds()
-                            if (missingFiles || (params.CREATE_USERS != false && !mechelCi.checkpointDone('users'))) {
-                                def checkedOut = mechelCi.checkoutErp(env.MECHEL_ERP_BRANCH, commit)
-                                if (!commit) {
-                                    writeFile file: commitFile, text: checkedOut, encoding: 'UTF-8'
-                                }
-                                if (params.CREATE_USERS != false && !mechelCi.checkpointDone('users')) {
-                                    runEnterpriseScript('check', 'Проверить fm_release.epf из выбранной ветки')
-                                }
-                            }
+                            prepareUniversalRevision()
                         }
                     }
                 }
@@ -455,12 +499,7 @@ pipeline {
                     when { expression { env.MECHEL_BUILD_SELECTION } }
                     steps {
                         script {
-                            try {
-                                mechelCi.buildSelectedFiles('из XML')
-                            } catch (Throwable failure) {
-                                runBuildScript('cleanup', 'Удалить временные файловые базы сборки')
-                                throw failure
-                            }
+                            buildUniversalFiles()
                         }
                     }
                 }
@@ -474,14 +513,7 @@ pipeline {
                             when { expression { params.CREATE_USERS != false } }
                             steps {
                                 script {
-                                    try {
-                                        timeout(time: 30, unit: 'MINUTES') {
-                                            mechelCi.checkpoint('users') { runClientStep('run', 'Выполнить fm_release.epf в 1С:Предприятии', 'fm-release.log') }
-                                        }
-                                    } catch (Throwable failure) {
-                                        echo 'Проверьте лог выполнения обработки fm-release.log.'
-                                        throw failure
-                                    }
+                                    createUniversalUsers()
                                 }
                             }
                         }
@@ -576,16 +608,7 @@ pipeline {
         }
         cleanup {
             script {
-                catchError(buildResult: 'FAILURE', catchInterruptions: false) {
-                    if (env.MECHEL_RUN_DIR && mechelCi.checkpointDone('complete')) {
-                        removeBuildFiles()
-                    } else if (env.MECHEL_RUN_DIR) {
-                        echo "Для продолжения укажите RESUME_BUILD=${env.MECHEL_LOCK_BUILD_NUMBER} на том же агенте."
-                    }
-                    mechelCi.reportLockState()
-                }
-                sendBuildNotification()
-                mechelCi.removeSettingsSnapshot()
+                finishUniversalRun()
             }
         }
     }

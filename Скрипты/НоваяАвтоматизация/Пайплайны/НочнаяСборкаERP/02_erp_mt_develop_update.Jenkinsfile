@@ -1,7 +1,89 @@
 @Library('1c-utils') _
 
-// Адрес появится после проверки параметров. Jenkins использует эту карту при входе в этап.
 def targetLockOptions = [variable: 'MECHEL_TARGET_LOCK']
+
+def prepareMtManifest(Map targetLockOptions) {
+    def settings = mechelCi.loadSettings()
+    def target = settings.nightly.mtTarget
+    def readyDevelop = params.ARTIFACT_SOURCE == 'develop'
+    def requestedFiles = params.FILE_SELECTION ?: 'manifest'
+    if (!(requestedFiles in ['manifest', 'both', 'cf', 'cfe'])) {
+        error('Выберите корректное значение FILE_SELECTION.')
+    }
+    if (readyDevelop && params.SOURCE_BUILD?.trim()) {
+        error('Для develop оставьте SOURCE_BUILD пустым.')
+    }
+    if (!readyDevelop && requestedFiles != 'manifest' && !params.SOURCE_BUILD?.trim()) {
+        error('При явном выборе файлов из ночного комплекта укажите SOURCE_BUILD.')
+    }
+    mechelCi.nightlyWorkspace(target, params.ENABLE_LOG)
+    targetLockOptions.resource = mechelCi.targetResource(target)
+    def plan = [target: target, source: params.SOURCE_BUILD?.trim() ?: '',
+        version: settings.platformVersion, artifactsRoot: settings.artifactsRoot]
+    if (readyDevelop) {
+        plan.artifactSource = 'develop'
+    }
+    if (requestedFiles != 'manifest') {
+        plan.fileSelection = requestedFiles
+    }
+    env.MECHEL_RUN_DIR = mechelCi.openCheckpoint('mechel-mt', params.RESUME_BUILD, plan)
+    env.MECHEL_KEEP_BUILD_FILES = 'true'
+    def useLocal = mechelCi.checkpointDone('manifest')
+    dir(env.MECHEL_RUN_DIR) {
+        env.MECHEL_CONFIG_DIR = pwd()
+        def bundle
+        if (readyDevelop && !useLocal && !fileExists('nightly-build.json')) {
+            bundle = mechelCi.publishReadyDevelop(settings, ['mt'])
+            writeJSON file: 'nightly-build.json', json: bundle
+        } else {
+            bundle = mechelCi.readNightlyManifest('01_erp_develop_build', params.SOURCE_BUILD, useLocal || readyDevelop)
+        }
+        if (bundle.version >= 2 && bundle.mtTarget != target) {
+            error('Адрес базы МТ изменился после публикации комплекта. Выберите новый комплект.')
+        }
+        env.MECHEL_ARTIFACT_ID = bundle.bundle
+        def selection = bundle.containsKey('mtSelection') ? bundle.mtSelection : bundle.selection
+        def expectedSelection = selection
+        if (requestedFiles != 'manifest') {
+            def available = bundle.draftSelection == 'both' || bundle.mtSelection == 'both' ? 'both' : bundle.selection
+            if (available != 'both' && requestedFiles != available) {
+                error('В выбранном комплекте отсутствуют запрошенные файлы для МТ.')
+            }
+            selection = requestedFiles
+        }
+        // При первом запуске после обновления Jenkins может сохранить старый автоматический триггер.
+        if (!readyDevelop && !params.SOURCE_BUILD?.trim() && bundle.dispatchExplicitly == true) {
+            selection = 'none'
+            mechelCi.info('Комплект уже передается из 01 отдельным вызовом. Повторный автоматический запуск пропущен.')
+        }
+        if (bundle.version == 3 && selection != 'none') {
+            env.MECHEL_FILES_DIR = mechelCi.nightlyFilesDirectory(bundle.bundle)
+        }
+        env.MECHEL_LOG_LEVEL = params.ENABLE_LOG || bundle.detailed ? 'DEBUG' : 'INFO'
+        env.MECHEL_BUILD_SELECTION = selection
+        env.MECHEL_MT_COMPLETE_SELECTION = (readyDevelop || expectedSelection == 'none' || selection == 'both' ||
+            expectedSelection == selection).toString()
+        env.MECHEL_DEVELOP_BUILD = bundle.build
+    }
+    mechelCi.checkpoint('manifest') {}
+    currentBuild.description = readyDevelop ? "${target}. Готовые файлы develop" :
+        "${target}. Комплект develop #${env.MECHEL_DEVELOP_BUILD}"
+}
+
+def prepareMtFiles() {
+    mechelCi.planNightly()
+    def completeSelection = env.MECHEL_MT_COMPLETE_SELECTION != 'false'
+    if (env.MECHEL_FILES_DIR) {
+        mechelCi.startBundleUse('mt', completeSelection)
+        mechelCi.oneScript('Проверить файлы комплекта МТ на сетевом ресурсе', env.MECHEL_PREPARE_SCRIPT, 'check-bundle')
+    } else {
+        mechelCi.fetchNightlyFiles('mt', completeSelection)
+    }
+    dir(env.MECHEL_RUN_DIR) {
+        mechelCi.checkNightlyFiles(true)
+        mechelCi.enterprise('check-login', 'Проверить параметры входа DataExchange', 'check-login.log', params.ENTERPRISE_PASSWORD)
+    }
+}
 
 pipeline {
     agent { label params.LABEL }
@@ -36,71 +118,7 @@ pipeline {
 6/7 Монопольное обновление ERP
 7/7 Снятие блокировки базы'''
                 script {
-                    def settings = mechelCi.loadSettings()
-                    def target = settings.nightly.mtTarget
-                    def readyDevelop = params.ARTIFACT_SOURCE == 'develop'
-                    def requestedFiles = params.FILE_SELECTION ?: 'manifest'
-                    if (!(requestedFiles in ['manifest', 'both', 'cf', 'cfe'])) {
-                        error('Выберите корректное значение FILE_SELECTION.')
-                    }
-                    if (readyDevelop && params.SOURCE_BUILD?.trim()) {
-                        error('Для develop оставьте SOURCE_BUILD пустым.')
-                    }
-                    if (!readyDevelop && requestedFiles != 'manifest' && !params.SOURCE_BUILD?.trim()) {
-                        error('При явном выборе файлов из ночного комплекта укажите SOURCE_BUILD.')
-                    }
-                    mechelCi.nightlyWorkspace(target, params.ENABLE_LOG)
-                    targetLockOptions.resource = mechelCi.targetResource(target)
-                    def plan = [target: target, source: params.SOURCE_BUILD?.trim() ?: '',
-                        version: settings.platformVersion, artifactsRoot: settings.artifactsRoot]
-                    if (readyDevelop) {
-                        plan.artifactSource = 'develop'
-                    }
-                    if (requestedFiles != 'manifest') {
-                        plan.fileSelection = requestedFiles
-                    }
-                    env.MECHEL_RUN_DIR = mechelCi.openCheckpoint('mechel-mt', params.RESUME_BUILD, plan)
-                    env.MECHEL_KEEP_BUILD_FILES = 'true'
-                    def useLocal = mechelCi.checkpointDone('manifest')
-                    dir(env.MECHEL_RUN_DIR) {
-                        env.MECHEL_CONFIG_DIR = pwd()
-                        def bundle
-                        if (readyDevelop && !useLocal && !fileExists('nightly-build.json')) {
-                            bundle = mechelCi.publishReadyDevelop(settings, ['mt'])
-                            writeJSON file: 'nightly-build.json', json: bundle
-                        } else {
-                            bundle = mechelCi.readNightlyManifest('01_erp_develop_build', params.SOURCE_BUILD, useLocal || readyDevelop)
-                        }
-                        if (bundle.version >= 2 && bundle.mtTarget != target) {
-                            error('Адрес базы МТ изменился после публикации комплекта. Выберите новый комплект.')
-                        }
-                        env.MECHEL_ARTIFACT_ID = bundle.bundle
-                        def selection = bundle.containsKey('mtSelection') ? bundle.mtSelection : bundle.selection
-                        def expectedSelection = selection
-                        if (requestedFiles != 'manifest') {
-                            def available = bundle.draftSelection == 'both' || bundle.mtSelection == 'both' ? 'both' : bundle.selection
-                            if (available != 'both' && requestedFiles != available) {
-                                error('В выбранном комплекте отсутствуют запрошенные файлы для МТ.')
-                            }
-                            selection = requestedFiles
-                        }
-                        // При первом запуске после обновления Jenkins может сохранить старый автоматический триггер.
-                        if (!readyDevelop && !params.SOURCE_BUILD?.trim() && bundle.dispatchExplicitly == true) {
-                            selection = 'none'
-                            mechelCi.info('Комплект уже передается из 01 отдельным вызовом. Повторный автоматический запуск пропущен.')
-                        }
-                        if (bundle.version == 3 && selection != 'none') {
-                            env.MECHEL_FILES_DIR = mechelCi.nightlyFilesDirectory(bundle.bundle)
-                        }
-                        env.MECHEL_LOG_LEVEL = params.ENABLE_LOG || bundle.detailed ? 'DEBUG' : 'INFO'
-                        env.MECHEL_BUILD_SELECTION = selection
-                        env.MECHEL_MT_COMPLETE_SELECTION = (readyDevelop || expectedSelection == 'none' || selection == 'both' ||
-                            expectedSelection == selection).toString()
-                        env.MECHEL_DEVELOP_BUILD = bundle.build
-                    }
-                    mechelCi.checkpoint('manifest') {}
-                    currentBuild.description = readyDevelop ? "${target}. Готовые файлы develop" :
-                        "${target}. Комплект develop #${env.MECHEL_DEVELOP_BUILD}"
+                    prepareMtManifest(targetLockOptions)
                 }
             }
         }
@@ -108,18 +126,7 @@ pipeline {
             when { expression { env.MECHEL_BUILD_SELECTION != 'none' } }
             steps {
                 script {
-                    mechelCi.planNightly()
-                    def completeSelection = env.MECHEL_MT_COMPLETE_SELECTION != 'false'
-                    if (env.MECHEL_FILES_DIR) {
-                        mechelCi.startBundleUse('mt', completeSelection)
-                        mechelCi.oneScript('Проверить файлы комплекта МТ на сетевом ресурсе', env.MECHEL_PREPARE_SCRIPT, 'check-bundle')
-                    } else {
-                        mechelCi.fetchNightlyFiles('mt', completeSelection)
-                    }
-                    dir(env.MECHEL_RUN_DIR) {
-                        mechelCi.checkNightlyFiles(true)
-                        mechelCi.enterprise('check-login', 'Проверить параметры входа DataExchange', 'check-login.log', params.ENTERPRISE_PASSWORD)
-                    }
+                    prepareMtFiles()
                 }
             }
         }
