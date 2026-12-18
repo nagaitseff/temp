@@ -37,7 +37,7 @@ def prepareDraftParameters(Map targetLockOptions) {
         repository: env.MECHEL_GIT_URL, artifactsRoot: settings.artifactsRoot]
     env.MECHEL_RUN_DIR = mechelCi.openCheckpoint('mechel-draft', params.RESUME_BUILD, plan)
     dir(env.MECHEL_RUN_DIR) { env.MECHEL_CONFIG_DIR = pwd() }
-    env.MECHEL_KEEP_BUILD_FILES = 'true'
+    env.MECHEL_KEEP_BUILD_FILES = 'false'
     env.MECHEL_ARTIFACT_SOURCE = mode
     env.MECHEL_DRAFT_CONSUMER = draft.id
     env.MECHEL_DRAFT_BASE_NAME = draft.name
@@ -319,7 +319,7 @@ pipeline {
             post {
                 unsuccessful {
                     script {
-                        if (env.MECHEL_KEEP_BUILD_FILES == 'true') {
+                        if (env.MECHEL_LOCK_BUILD_NUMBER && env.MECHEL_RUN_DIR && !mechelCi.checkpointDone('complete')) {
                             mechelCi.info("Для продолжения укажите RESUME_BUILD=${env.MECHEL_LOCK_BUILD_NUMBER} на том же агенте.")
                         }
                     }

@@ -27,7 +27,7 @@ def prepareMtManifest(Map targetLockOptions) {
         plan.fileSelection = requestedFiles
     }
     env.MECHEL_RUN_DIR = mechelCi.openCheckpoint('mechel-mt', params.RESUME_BUILD, plan)
-    env.MECHEL_KEEP_BUILD_FILES = 'true'
+    env.MECHEL_KEEP_BUILD_FILES = 'false'
     def useLocal = mechelCi.checkpointDone('manifest')
     dir(env.MECHEL_RUN_DIR) {
         env.MECHEL_CONFIG_DIR = pwd()
@@ -204,7 +204,7 @@ pipeline {
         }
         unsuccessful {
             script {
-                if (env.MECHEL_KEEP_BUILD_FILES == 'true') {
+                if (env.MECHEL_LOCK_BUILD_NUMBER && env.MECHEL_RUN_DIR && !mechelCi.checkpointDone('complete')) {
                     mechelCi.info("Для продолжения укажите RESUME_BUILD=${env.MECHEL_LOCK_BUILD_NUMBER} на том же агенте.")
                 }
             }
