@@ -10,9 +10,11 @@ def publishWorkReport(Map settings) {
         error('В nightly.workReport нужен объект с флажком enabled (true или false).')
     }
     def enabled = report.enabled != false
-    def publish = enabled && env.MECHEL_ERP_COMMIT
+    def reuse = env.MECHEL_REUSE_SOURCE == 'true'
+    def publish = reuse ? params.REPUBLISH_WORK_REPORT : (enabled && env.MECHEL_ERP_COMMIT)
     def snapshot = env.MECHEL_RUN_DIR + '/work-report'
     def range
+    def hasPreviousReport = false
     dir(snapshot) {
         deleteDir()
         copyArtifacts projectName: env.JOB_NAME, selector: specific('lastSuccessfulBuild'),
@@ -27,15 +29,51 @@ def publishWorkReport(Map settings) {
             }
             mechelCi.info('Включаем изменения, пропущенные при прошлой публикации.')
         }
-        if (!publish) {
-            mechelCi.info(enabled ? 'В этой сборке нет коммита ERP для списка работ.' : 'Публикация списка работ отключена в настройках.')
-            if (fileExists('work-report-published.json') || fileExists('work-report-range.json')) {
-                archiveArtifacts artifacts: "${snapshot}/work-report-*.json"
-            }
-        }
+        hasPreviousReport = fileExists('work-report-published.json') || fileExists('work-report-range.json')
+    }
+    if ((!publish || reuse) && hasPreviousReport) {
+        archiveArtifacts artifacts: "${snapshot}/work-report-*.json"
     }
     if (!publish) {
+        mechelCi.info(reuse ? 'Повтор публикации списка работ не выбран.' :
+            !enabled ? 'Публикация списка работ отключена в настройках.' : 'В этой сборке нет коммита ERP для списка работ.')
         return
+    }
+    def advanceReport = true
+    if (reuse) {
+        if (!env.MECHEL_SOURCE_COMMIT) {
+            error("Сборка #${env.MECHEL_SOURCE_BUILD} не содержит коммит ERP для списка работ.")
+        }
+        def sourceRange
+        dir("${env.MECHEL_RUN_DIR}/source-work-report") {
+            deleteDir()
+            copyArtifacts projectName: env.JOB_NAME, selector: specific(env.MECHEL_REPORT_SOURCE_BUILD),
+                filter: 'mechel-nightly/*/work-report/work-report-range.json', flatten: true, optional: true
+            if (!fileExists('work-report-range.json')) {
+                error("В сборке #${env.MECHEL_REPORT_SOURCE_BUILD} отсутствует сохраненный диапазон списка работ.")
+            }
+            sourceRange = readJSON file: 'work-report-range.json', returnPojo: true
+            if (!(sourceRange instanceof Map) || !(sourceRange.baseline instanceof String) || !(sourceRange.since instanceof String)) {
+                error('Некорректный диапазон списка работ исходной сборки.')
+            }
+        }
+        // Старую публикацию можно повторить, сохранив границу более свежей автоматической рассылки.
+        advanceReport = !range || (range.baseline == sourceRange.baseline &&
+            (range.baseline != '' || range.since == sourceRange.since))
+        range = sourceRange
+        def commitAvailable = false
+        if (fileExists('erp-source/.git')) {
+            dir('erp-source') {
+                withEnv(["MECHEL_REPORT_COMMIT=${env.MECHEL_SOURCE_COMMIT}"]) {
+                    commitAvailable = bat(label: 'Проверить коммит в сохраненном клоне ERP', returnStatus: true,
+                        script: '@git cat-file -e "%MECHEL_REPORT_COMMIT%" 2>nul') == 0
+                }
+            }
+        }
+        if (!commitAvailable) {
+            mechelCi.checkoutErp('develop', env.MECHEL_SOURCE_COMMIT)
+        }
+        mechelCi.info("Повтор списка работ сборки #${env.MECHEL_REPORT_SOURCE_BUILD}, коммит ${env.MECHEL_ERP_COMMIT}.")
     }
     if (!range) {
         def period = params.CHECK_TIME.trim().replaceAll(/^"|"$/, '').split(' ')
@@ -43,8 +81,10 @@ def publishWorkReport(Map settings) {
         def since = currentBuild.startTimeInMillis.intdiv(1000L) - period[0].toInteger() * secondsPerUnit.longValue()
         range = [baseline: env.MECHEL_REPORT_BASELINE ?: '', since: since.toString()]
     }
-    writeJSON file: "${snapshot}/work-report-range.json", json: range
-    archiveArtifacts artifacts: "${snapshot}/work-report-range.json"
+    if (advanceReport) {
+        writeJSON file: "${snapshot}/work-report-range.json", json: range
+        archiveArtifacts artifacts: "${snapshot}/work-report-range.json"
+    }
     def destination = mechelCi.windowsPath(report.file ?: mechelCi.joinPath(settings.artifactsRoot, 'develop\\commits.json'), 'nightly.workReport.file')
     if (!destination.startsWith('\\\\') || destination.tokenize('\\').size() < 3) {
         error('В nightly.workReport.file укажите полный UNC-путь к файлу списка работ.')
@@ -54,8 +94,12 @@ def publishWorkReport(Map settings) {
             mechelCi.oneScript('Сформировать commits.json из истории develop', env.MECHEL_WORK_REPORT_SCRIPT)
         }
     }
-    writeJSON file: "${snapshot}/work-report-published.json", json: [commit: env.MECHEL_ERP_COMMIT]
-    archiveArtifacts artifacts: "${snapshot}/work-report-published.json"
+    if (advanceReport) {
+        writeJSON file: "${snapshot}/work-report-published.json", json: [commit: env.MECHEL_ERP_COMMIT]
+        archiveArtifacts artifacts: "${snapshot}/work-report-published.json"
+    } else {
+        mechelCi.info('Повторный список опубликован. Граница автоматической рассылки сохранена.')
+    }
 }
 
 def gitChanges(String sourcePath, String baseline, String lookback) {
@@ -91,6 +135,8 @@ pipeline {
     parameters {
         string(name: 'LABEL', defaultValue: 'erp_nightly', description: 'Метка Windows-агента Jenkins.')
         string(name: 'RESUME_BUILD', defaultValue: '', description: 'Номер исходной незавершенной сборки 01. Повторите ее параметры на том же агенте.')
+        string(name: 'SOURCE_BUILD', defaultValue: '', description: 'Номер предыдущей сборки 01, например 36. При заполнении используются ее готовые файлы, а операции на ночной базе пропускаются. Выберите REPUBLISH_WORK_REPORT, UPDATE_MT и/или UPDATE_DRAFT.')
+        booleanParam(name: 'REPUBLISH_WORK_REPORT', defaultValue: false, description: 'Повторить публикацию commits.json из коммитов сборки, указанной в SOURCE_BUILD.')
         string(name: 'CHECK_TIME', defaultValue: '24 hours ago', description: 'Период дополнительной проверки изменений, например 24 hours ago.')
         booleanParam(name: 'FORCE_BUILD', defaultValue: false, description: 'Собрать выбранные CF и CFE при отсутствии изменений.')
         booleanParam(name: 'CREATE_CF', defaultValue: true, description: 'Собирать основную конфигурацию при изменениях src/cf.')
@@ -109,6 +155,7 @@ pipeline {
         booleanParam(name: 'START_UPDATE', defaultValue: true, description: 'Выполнить монопольное обновление после установок. Если сборка CF/CFE выключена, можно запустить отдельно.')
         booleanParam(name: 'START_SMOKE_TESTS', defaultValue: true, description: 'Запустить дымовые тесты на ночной базе. Можно включить отдельно, если YAxUnit уже установлен. Настройки по умолчанию берутся из yaxunit_smoke.json в develop.')
         booleanParam(name: 'START_SYNTAX_CHECK', defaultValue: false, description: 'После установки выполнить синтаксическую проверку.')
+        booleanParam(name: 'UPDATE_MT', defaultValue: true, description: 'Обновить МТ файлами текущей сборки или готовым комплектом SOURCE_BUILD.')
         booleanParam(name: 'UPDATE_DRAFT', defaultValue: true, description: 'Обновить драфты обоими файлами develop. Если новых CF или CFE нет, используется последняя опубликованная версия из artifactsRoot/develop.')
         booleanParam(name: 'DRAFT_FIRST_MAINTENANCE', defaultValue: false, description: 'Выполнить fm_draft.epf из api/plugins в каждой драфт-базе при ее обновлении.')
         booleanParam(name: 'ENABLE_LOG', defaultValue: false, description: 'Подробный журнал Mechel уровня DEBUG.')
@@ -146,6 +193,21 @@ pipeline {
                     targetLockOptions.resource = mechelCi.targetResource(env.MECHEL_RESTORE_TARGET)
                     env.MECHEL_ERP_COMMIT = ''
                     env.MECHEL_REPORT_BASELINE = ''
+                    def sourceBuild = params.SOURCE_BUILD?.trim() ?: ''
+                    env.MECHEL_REUSE_SOURCE = (sourceBuild != '').toString()
+                    if (sourceBuild && (!(sourceBuild ==~ /[1-9][0-9]{0,9}/) ||
+                        sourceBuild.toLong() >= env.BUILD_NUMBER.toLong())) {
+                        error('В SOURCE_BUILD укажите номер предыдущей сборки 01, например 36, без символа #.')
+                    }
+                    if (sourceBuild && params.RESUME_BUILD?.trim()) {
+                        error('SOURCE_BUILD используется для готового комплекта. Оставьте RESUME_BUILD пустым.')
+                    }
+                    if (!sourceBuild && params.REPUBLISH_WORK_REPORT) {
+                        error('Для REPUBLISH_WORK_REPORT укажите SOURCE_BUILD.')
+                    }
+                    if (sourceBuild && !(params.REPUBLISH_WORK_REPORT || params.UPDATE_MT || params.UPDATE_DRAFT)) {
+                        error('Выберите REPUBLISH_WORK_REPORT, UPDATE_MT или UPDATE_DRAFT.')
+                    }
                     def options = ['CHECK_TIME', 'FORCE_BUILD', 'CREATE_CF', 'CREATE_EXT', 'LOAD_CF', 'LOAD_EXT',
                         'RESTORE_COPY', 'NEED_FIRST_MAINTENCE', 'SETUP_TOOLKIT', 'INSTALL_YAXUNIT', 'INSTALL_EXTRA_EXTENSION',
                         'EXTRA_EXTENSION_NAME', 'EXTRA_EXTENSION_PATH', 'SKIP_EXTRA_EXTENSION_APPLICABILITY',
@@ -154,6 +216,14 @@ pipeline {
                         mtTarget: settings.nightly.mtTarget, drafts: settings.drafts, repository: env.MECHEL_GIT_URL,
                         version: settings.platformVersion, artifactsRoot: settings.artifactsRoot,
                         options: options.collectEntries { name -> [(name): params[name]] }]
+                    // Старое состояние можно продолжать с прежним поведением UPDATE_MT по умолчанию.
+                    if (params.UPDATE_MT == false) {
+                        plan.options.UPDATE_MT = false
+                    }
+                    if (sourceBuild) {
+                        plan.sourceBuild = sourceBuild
+                        plan.republishWorkReport = params.REPUBLISH_WORK_REPORT
+                    }
                     env.MECHEL_RUN_DIR = mechelCi.openCheckpoint('mechel-nightly', params.RESUME_BUILD, plan)
                     dir(env.MECHEL_RUN_DIR) { env.MECHEL_CONFIG_DIR = pwd() }
                     env.MECHEL_PREVIOUS_DEVELOP_COMMIT = ''
@@ -174,6 +244,32 @@ pipeline {
                     env.MECHEL_SKIP_EXTRA_EXTENSION_APPLICABILITY = (params.SKIP_EXTRA_EXTENSION_APPLICABILITY == true).toString()
                     env.MECHEL_BUILD_SELECTION = 'none'
                     env.MECHEL_INSTALL_SELECTION = 'none'
+                    if (sourceBuild) {
+                        def source
+                        dir("${env.MECHEL_RUN_DIR}/source-nightly") {
+                            source = mechelCi.readNightlyManifest(env.JOB_NAME, sourceBuild)
+                        }
+                        if (source.build.toString() != sourceBuild || source.job != env.JOB_NAME) {
+                            error('Манифест не соответствует выбранной сборке 01.')
+                        }
+                        env.MECHEL_SOURCE_BUILD = sourceBuild
+                        env.MECHEL_REPORT_SOURCE_BUILD = source.sourceBuild ?: sourceBuild
+                        env.MECHEL_SOURCE_COMMIT = source.commit ?: ''
+                        env.MECHEL_ERP_COMMIT = env.MECHEL_SOURCE_COMMIT
+                        env.MECHEL_SOURCE_SELECTION = source.draftSelection == 'both' ? 'both' : source.selection
+                        env.MECHEL_ARTIFACT_ID = source.bundle
+                        if ((params.UPDATE_MT || params.UPDATE_DRAFT) &&
+                            (!env.MECHEL_ARTIFACT_ID || env.MECHEL_SOURCE_SELECTION == 'none')) {
+                            error("В сборке #${sourceBuild} нет опубликованного комплекта.")
+                        }
+                        if (params.UPDATE_DRAFT && env.MECHEL_SOURCE_SELECTION != 'both') {
+                            error("В сборке #${sourceBuild} нет обоих файлов CF и CFE для драфтов.")
+                        }
+                        currentBuild.description = "Повтор по сборке #${sourceBuild}"
+                        targetLockOptions.resource = 'mechel-develop-replay'
+                        mechelCi.info("Используем комплект #${sourceBuild}. Операции с ночной базой и сборка файлов пропущены.")
+                        return
+                    }
                     env.MECHEL_EPF_FILE = env.MECHEL_DEVELOP_EPF
                     env.MECHEL_TOOLKIT_SKIP_MISSING_USERS = 'true'
                     if (params.START_SMOKE_TESTS) {
@@ -197,7 +293,8 @@ pipeline {
         }
         stage('2/19 Обновление репозитория develop') {
             when {
-                expression { params.CREATE_CF || params.CREATE_EXT || (params.START_SMOKE_TESTS && env.MECHEL_SMOKE_CONFIG_FROM_REPO == 'true') }
+                expression { env.MECHEL_REUSE_SOURCE != 'true' &&
+                    (params.CREATE_CF || params.CREATE_EXT || (params.START_SMOKE_TESTS && env.MECHEL_SMOKE_CONFIG_FROM_REPO == 'true')) }
             }
             steps {
                 script {
@@ -265,6 +362,16 @@ git config --local core.longpaths true
         stage('3/19 Проверка платформы и файлов на агенте') {
             steps {
                 script {
+                    if (env.MECHEL_REUSE_SOURCE == 'true') {
+                        env.MECHEL_RUN_UPDATE = 'false'
+                        env.MECHEL_PREPARE_NIGHTLY = 'false'
+                        if (params.UPDATE_MT || params.UPDATE_DRAFT) {
+                            withEnv(["MECHEL_BUILD_SELECTION=${env.MECHEL_SOURCE_SELECTION}"]) {
+                                mechelCi.oneScript('Проверить готовый комплект исходной сборки', env.MECHEL_PREPARE_SCRIPT, 'check-bundle')
+                            }
+                        }
+                        return
+                    }
                     def install = env.MECHEL_INSTALL_SELECTION != 'none'
                     def build = env.MECHEL_BUILD_SELECTION != 'none'
                     def update = params.START_UPDATE && (install || params.SETUP_TOOLKIT || params.INSTALL_YAXUNIT ||
@@ -322,7 +429,7 @@ git config --local core.longpaths true
                 stage('4/19 Восстановление ночной базы') {
                     when {
                         beforeOptions true
-                        expression { params.RESTORE_COPY }
+                        expression { env.MECHEL_REUSE_SOURCE != 'true' && params.RESTORE_COPY }
                     }
                     options {
                         timeout(time: 125, unit: 'MINUTES')
@@ -339,7 +446,8 @@ git config --local core.longpaths true
                 }
 
                 stage('5/19 Блокировка ночной базы и завершение сеансов') {
-                    when { expression { !mechelCi.checkpointDone('ready-to-unlock') && (env.MECHEL_PREPARE_NIGHTLY == 'true' || params.RESTORE_COPY) } }
+                    when { expression { env.MECHEL_REUSE_SOURCE != 'true' && !mechelCi.checkpointDone('ready-to-unlock') &&
+                        (env.MECHEL_PREPARE_NIGHTLY == 'true' || params.RESTORE_COPY) } }
                     steps {
                         script {
                             withEnv(["MECHEL_REQUIRE_OWN_LOCK=${mechelCi.checkpointDone('locked')}"]) {
@@ -371,7 +479,7 @@ git config --local core.longpaths true
                 stage('Подготовка и проверка ночной базы') {
                     when {
                         beforeOptions true
-                        expression { env.MECHEL_PREPARE_NIGHTLY == 'true' || params.START_SMOKE_TESTS }
+                        expression { env.MECHEL_REUSE_SOURCE != 'true' && (env.MECHEL_PREPARE_NIGHTLY == 'true' || params.START_SMOKE_TESTS) }
                     }
                     options {
                         timeout(time: 165, unit: 'MINUTES')
@@ -485,6 +593,23 @@ git config --local core.longpaths true
                     }
                     steps {
                         script {
+                            if (env.MECHEL_REUSE_SOURCE == 'true') {
+                                dir(env.MECHEL_RUN_DIR) {
+                                    writeJSON file: 'nightly-build.json', json: [
+                                        version: 3, job: env.JOB_NAME, build: env.BUILD_NUMBER,
+                                        dispatchExplicitly: true,
+                                        sourceBuild: env.MECHEL_REPORT_SOURCE_BUILD, commit: env.MECHEL_SOURCE_COMMIT,
+                                        developCommit: env.MECHEL_PREVIOUS_DEVELOP_COMMIT,
+                                        mtTarget: settings.nightly.mtTarget, drafts: settings.drafts,
+                                        bundle: env.MECHEL_ARTIFACT_ID, selection: env.MECHEL_SOURCE_SELECTION,
+                                        mtSelection: params.UPDATE_MT ? env.MECHEL_SOURCE_SELECTION : 'none',
+                                        draftSelection: params.UPDATE_DRAFT ? 'both' : 'none', updateDraft: params.UPDATE_DRAFT,
+                                        draftMaintenance: params.DRAFT_FIRST_MAINTENANCE, detailed: params.ENABLE_LOG
+                                    ]
+                                }
+                                mechelCi.archiveNightlyManifest()
+                                return
+                            }
                             def built = env.MECHEL_BUILD_SELECTION != 'none'
                             def publishBundle = built || params.UPDATE_DRAFT
                             def manifestVersion = 3
@@ -492,10 +617,19 @@ git config --local core.longpaths true
                                 def publishedFile = "${env.MECHEL_RUN_DIR}/published-id.txt"
                                 def formatFile = "${env.MECHEL_RUN_DIR}/published-v3.done"
                                 if (!fileExists(publishedFile)) {
-                                    def policy = ((built ? ['mt'] : []) + (params.UPDATE_DRAFT ? settings.drafts.collect { it.id } : [])).join(',')
+                                    def participants = (built && params.UPDATE_MT != false ? ['mt'] : []) +
+                                        (params.UPDATE_DRAFT ? settings.drafts.collect { it.id } : [])
+                                    def policy = (participants ?: ['publication']).join(',')
                                     dir(env.MECHEL_RUN_DIR) {
                                         withEnv(["MECHEL_BUNDLE_POLICY=${policy}", "MECHEL_BUNDLE_DRAFT_FILES=${params.UPDATE_DRAFT}"]) {
-                                            mechelCi.oneScript('Опубликовать сетевой комплект develop и обновить собранные файлы', env.MECHEL_PREPARE_SCRIPT, 'publish')
+                                            lock(resource: 'mechel-develop-artifacts') {
+                                                mechelCi.oneScript('Опубликовать сетевой комплект develop и обновить собранные файлы', env.MECHEL_PREPARE_SCRIPT, 'publish')
+                                            }
+                                        }
+                                        if (!participants) {
+                                            withEnv(['MECHEL_BUNDLE_CONSUMER=publication', 'MECHEL_BUNDLE_STATUS=success']) {
+                                                mechelCi.oneScript('Отметить публикацию комплекта без обновления баз', env.MECHEL_PREPARE_SCRIPT, 'bundle-status')
+                                            }
                                         }
                                     }
                                     writeFile file: formatFile, text: 'ok', encoding: 'UTF-8'
@@ -508,11 +642,14 @@ git config --local core.longpaths true
                             dir(env.MECHEL_RUN_DIR) {
                                 writeJSON file: 'nightly-build.json', json: [
                                     version: manifestVersion, job: env.JOB_NAME, build: env.BUILD_NUMBER, commit: env.MECHEL_ERP_COMMIT ?: '',
+                                    dispatchExplicitly: true,
                                     developCommit: env.MECHEL_PREVIOUS_DEVELOP_COMMIT,
                                     mtTarget: settings.nightly.mtTarget, drafts: settings.drafts,
                                     bundle: publishBundle ? env.MECHEL_ARTIFACT_ID : '',
                                     draftSelection: manifestVersion == 3 && params.UPDATE_DRAFT ? 'both' : 'none',
-                                    selection: env.MECHEL_BUILD_SELECTION, updateDraft: params.UPDATE_DRAFT,
+                                    selection: env.MECHEL_BUILD_SELECTION,
+                                    mtSelection: params.UPDATE_MT != false ? env.MECHEL_BUILD_SELECTION : 'none',
+                                    updateDraft: params.UPDATE_DRAFT,
                                     draftMaintenance: params.DRAFT_FIRST_MAINTENANCE, detailed: params.ENABLE_LOG
                                 ]
                             }
@@ -522,6 +659,7 @@ git config --local core.longpaths true
                 }
 
                 stage('17/19 Снятие блокировки ночной базы') {
+                    when { expression { env.MECHEL_REUSE_SOURCE != 'true' } }
                     steps {
                         script {
                             mechelCi.checkpoint('ready-to-unlock') {}
@@ -535,7 +673,7 @@ git config --local core.longpaths true
                 }
 
                 stage('18/19 Дымовые тесты ERP') {
-                    when { expression { params.START_SMOKE_TESTS } }
+                    when { expression { env.MECHEL_REUSE_SOURCE != 'true' && params.START_SMOKE_TESTS } }
                     steps {
                         script {
                             def smokeCompleted = false
@@ -584,10 +722,12 @@ git config --local core.longpaths true
         }
         stage('19/19 Подготовка списка работ develop') {
             steps { script {
-                catchError(buildResult: 'UNSTABLE', stageResult: 'UNSTABLE', catchInterruptions: false,
-                    message: 'Не удалось опубликовать список работ. Сборки МТ и драфтов не будут запущены автоматически.') {
+                def reportCompleted = false
+                catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE', catchInterruptions: false,
+                    message: 'Не удалось опубликовать список работ. Сборка и запуск зависимых джоб продолжаются.') {
                     try {
                         timeout(time: 5, unit: 'MINUTES') { publishWorkReport(settings) }
+                        reportCompleted = true
                     } catch (FlowInterruptedException interruption) {
                         if (interruption.isActualInterruption()) {
                             throw interruption
@@ -595,6 +735,7 @@ git config --local core.longpaths true
                         error('Истекли 5 минут на подготовку списка работ. Проверьте доступ агента к пути nightly.workReport.file.')
                     }
                 }
+                env.MECHEL_WORK_REPORT_WARNING = (!reportCompleted).toString()
             } }
         }
     }
@@ -641,39 +782,54 @@ git config --local core.longpaths true
         }
         cleanup {
             script {
-                def smokeOnlyWarning = false
-                try {
-                    if (env.MECHEL_WORK_FILES_ID && mechelCi.checkpointDone('complete')) {
-                        mechelCi.removeNightlyWorkFiles()
-                    }
-                    if (currentBuild.currentResult == 'SUCCESS' && env.MECHEL_SMOKE_WARNING == 'true') {
-                        currentBuild.result = 'UNSTABLE'
-                        smokeOnlyWarning = true
-                    } else {
-                        smokeOnlyWarning = env.MECHEL_SMOKE_REPORT_WARNING == 'true'
-                    }
-                } finally {
-                    mechelCi.finishNightly()
-                }
-                def complete = env.MECHEL_RUN_DIR && mechelCi.checkpointDone('complete')
-                if (complete && (currentBuild.currentResult == 'SUCCESS' ||
-                    (currentBuild.currentResult == 'UNSTABLE' && smokeOnlyWarning))) {
-                    def baseline = "${env.MECHEL_RUN_DIR}/accepted-develop-commit.txt"
-                    writeFile file: baseline, text: env.MECHEL_ERP_COMMIT ?: env.MECHEL_PREVIOUS_DEVELOP_COMMIT, encoding: 'UTF-8'
-                    archiveArtifacts artifacts: baseline
-                }
-                if (currentBuild.currentResult == 'UNSTABLE') {
-                    if (smokeOnlyWarning && complete) {
-                        mechelCi.info('Единственное предупреждение связано с результатом дымовых тестов. Запускаем МТ и диспетчер драфтов.')
-                        ['02_erp_mt_develop_update', '03_erp_trigger_release_drafts'].each { jobName ->
-                            build job: jobName, wait: false, parameters: [
-                                string(name: 'SOURCE_BUILD', value: env.BUILD_NUMBER)
-                            ]
+                catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'Ошибка завершения ночной сборки') {
+                    def allowedWarning = false
+                    try {
+                        if (env.MECHEL_WORK_FILES_ID && mechelCi.checkpointDone('complete')) {
+                            mechelCi.removeNightlyWorkFiles()
                         }
-                    } else {
-                        mechelCi.info('Есть предупреждение вне результата дымовых тестов. МТ и драфты автоматически не запускаются.')
+                        if (currentBuild.currentResult == 'SUCCESS' &&
+                            (env.MECHEL_SMOKE_WARNING == 'true' || env.MECHEL_WORK_REPORT_WARNING == 'true')) {
+                            currentBuild.result = 'UNSTABLE'
+                            allowedWarning = true
+                        } else {
+                            allowedWarning = env.MECHEL_SMOKE_REPORT_WARNING == 'true'
+                        }
+                    } finally {
+                        mechelCi.finishNightly('', false, '', false)
+                    }
+                    def complete = env.MECHEL_RUN_DIR && mechelCi.checkpointDone('complete')
+                    if (complete && (currentBuild.currentResult == 'SUCCESS' ||
+                        (currentBuild.currentResult == 'UNSTABLE' && allowedWarning))) {
+                        def baseline = "${env.MECHEL_RUN_DIR}/accepted-develop-commit.txt"
+                        def accepted = env.MECHEL_REUSE_SOURCE == 'true' ?
+                            (env.MECHEL_PREVIOUS_DEVELOP_COMMIT ?: env.MECHEL_SOURCE_COMMIT) :
+                            (env.MECHEL_ERP_COMMIT ?: env.MECHEL_PREVIOUS_DEVELOP_COMMIT)
+                        writeFile file: baseline, text: accepted, encoding: 'UTF-8'
+                        archiveArtifacts artifacts: baseline
+                        def manifest = readJSON file: "${env.MECHEL_RUN_DIR}/nightly-build.json", returnPojo: true
+                        def jobs = []
+                        if (manifest.mtSelection != 'none') {
+                            jobs.add('02_erp_mt_develop_update')
+                        }
+                        if (manifest.updateDraft &&
+                            (manifest.version == 3 ? manifest.draftSelection : manifest.selection) != 'none') {
+                            jobs.add('03_erp_trigger_release_drafts')
+                        }
+                        jobs.each { jobName ->
+                            catchError(buildResult: 'FAILURE', catchInterruptions: false,
+                                message: "Не удалось запустить ${jobName} по комплекту #${env.BUILD_NUMBER}.") {
+                                mechelCi.info("Запускаем ${jobName} по комплекту #${env.BUILD_NUMBER}.")
+                                build job: jobName, wait: false, parameters: [
+                                    string(name: 'SOURCE_BUILD', value: env.BUILD_NUMBER)
+                                ]
+                            }
+                        }
+                    } else if (currentBuild.currentResult == 'UNSTABLE') {
+                        mechelCi.info('Есть предупреждение вне дымовых тестов и списка работ. МТ и драфты автоматически не запускаются.')
                     }
                 }
+                mechelCi.notifyResult(env.MECHEL_MAIL_GROUP ?: 'dev', currentBuild.description ?: '')
             }
         }
     }

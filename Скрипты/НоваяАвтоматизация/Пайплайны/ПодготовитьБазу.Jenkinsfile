@@ -88,19 +88,8 @@ def runClientStep(String action, String title, String logFile) {
 
 def sendBuildNotification() {
     def recipients = (params.EMAIL_TO ?: '').split(',').collect { it.trim() }.findAll { it }.unique().join(',')
-    def result = currentBuild.currentResult
-    if (!recipients || !(result in ['SUCCESS', 'FAILURE'])) {
-        return
-    }
-
-    def status = result == 'SUCCESS' ? 'Успешно' : 'Ошибка'
-    def subject = "${status}. ${env.JOB_NAME} #${env.BUILD_NUMBER}"
     def details = currentBuild.description ?: params.TARGET_INFOBASE?.trim()
-    def body = [subject, details, env.BUILD_URL].findAll { it }.join('\n')
-
-    catchError(buildResult: 'SUCCESS', catchInterruptions: false, message: 'Не удалось отправить уведомление по почте') {
-        emailext subject: subject, body: body, mimeType: 'text/plain', from: 'jenkins@mechel.com', to: recipients
-    }
+    mechelCi.sendBuildResult(recipients, details ?: '')
 }
 
 def resolveToolkitFiles() {

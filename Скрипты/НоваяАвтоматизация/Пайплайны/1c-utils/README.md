@@ -78,7 +78,17 @@ Pipeline Utility Steps нужен для чтения JSON, Copy Artifact — д
 
 ### notifyResult
 
-`mechelCi.notifyResult(env.MECHEL_MAIL_GROUP ?: 'dev', currentBuild.description ?: '')` отправляет группе из `mailing-list.json` статус и ссылку на сборку. Пустой список адресов пропускает отправку. Ошибка письма остается в журнале, статус основной работы сохраняется.
+`mechelCi.notifyResult(env.MECHEL_MAIL_GROUP ?: 'dev', currentBuild.description ?: '')` получает адреса группы из `mailing-list.json` и передает их в `sendBuildResult`. Пустой список адресов пропускает отправку.
+
+### sendBuildResult
+
+`mechelCi.sendBuildResult('dev@example.org,qa@example.org', currentBuild.description ?: '')` отправляет письмо по указанным адресам.
+
+- При успешной сборке письмо содержит результат и ссылку на сборку.
+- При `FAILURE` или `UNSTABLE` дополнительно прикладывается сжатый журнал Jenkins и `logs.zip` с файлами `.log` из рабочего каталога сборки (`MECHEL_RUN_DIR` или `MECHEL_CLEANUP_DIR`). В письме есть ссылка на артефакты Jenkins.
+- Если архив журналов создать не удалось, письмо все равно отправляется с журналом Jenkins. Временный архив удаляется после отправки. Ошибка письма остается в журнале, статус основной работы сохраняется.
+
+Метод вызывается после сохранения журналов в артефактах и до удаления рабочего каталога. Используются уже подключенные плагины Email Extension и Pipeline Utility Steps. Размер вложений зависит от настройки Email Extension и почтового сервера.
 
 ## Запуск OneScript и работа с базой
 
@@ -198,6 +208,19 @@ lock(resource: mechelCi.targetResource(target), variable: 'MECHEL_TARGET_LOCK') 
 
 `mechelCi.readNightlyManifest('01_erp_develop_build', params.SOURCE_BUILD)` получает и проверяет `nightly-build.json`. С номером берет конкретную сборку, с пустым значением ищет вызвавшую. Третий аргумент `true` читает уже сохраненную локальную копию.
 
+Поле `selection` описывает опубликованные файлы, `mtSelection` определяет файлы для обновления МТ, `draftSelection` определяет файлы драфтов. Для старых манифестов без `mtSelection` используется `selection`. `sourceBuild` содержит номер исходной сборки при повторной передаче готового комплекта.
+
+### publishReadyDevelop
+
+`def bundle = mechelCi.publishReadyDevelop(settings, ['mt'])` создает отдельный сетевой комплект из готовых `1Cv8.cf` и `Mechel.cfe` в `artifactsRoot/develop` и возвращает его манифест. Первый аргумент — общие настройки из `loadSettings()`, второй — список получателей (`mt` или идентификаторы драфтов из настроек). Для всех драфтов вызов выглядит так.
+
+```groovy
+def bundle = mechelCi.publishReadyDevelop(settings, settings.drafts.collect { it.id })
+writeJSON file: 'nightly-build.json', json: bundle
+```
+
+Вызывайте в рабочем каталоге текущей сборки после `nightlyWorkspace`. Метод проверяет и копирует оба опубликованных файла под общим ресурсом блокировки Jenkins, поэтому наши параллельные публикации не смешивают версии файлов. Репозиторий для этой операции не нужен.
+
 ### legacyDraftTargets
 
 `mechelCi.legacyDraftTargets(bundle, settings.drafts)` сопоставляет список драфтов старого комплекта из `retention.txt` с текущими адресами. В версии 2 список записан в `nightly-build.json`.
@@ -217,3 +240,5 @@ lock(resource: mechelCi.targetResource(target), variable: 'MECHEL_TARGET_LOCK') 
 ### finishNightly
 
 `mechelCi.finishNightly()` в `post.cleanup` сохраняет журналы и данные заявок, записывает результат работы с комплектом и отправляет письмо. В успешном запуске удаляет локальные файлы сборки. После сбоя оставляет их для продолжения. Базу открывает последний успешный этап Jenkinsfile.
+
+В `01` вызов `mechelCi.finishNightly('', false, '', false)` завершает очистку перед постановкой зависимых джоб в очередь. Письмо отправляется отдельным вызовом `notifyResult` после попытки запуска обеих джоб, чтобы ошибка постановки была отражена в результате.

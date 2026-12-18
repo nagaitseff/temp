@@ -120,6 +120,15 @@ def verify_bundles(run, scripts, agent):
     new_bundle = develop / "nightly" / partial_new["MECHEL_ARTIFACT_ID"]
     assert (new_bundle / "1Cv8.cf").read_bytes() == b"network CF"
     assert (new_bundle / "Mechel.cfe").read_bytes() == original_extension
+    # Independent MT update snapshots the same two files, without rewriting developer copies.
+    ready_mt = draft_set | {"MECHEL_ARTIFACT_ID": "4d" * 16, "MECHEL_BUNDLE_POLICY": "mt"}
+    run(script, "publish", ready_mt)
+    mt_bundle = develop / "nightly" / ready_mt["MECHEL_ARTIFACT_ID"]
+    assert (mt_bundle / "1Cv8.cf").read_bytes() == stable_cf.read_bytes()
+    assert (mt_bundle / "Mechel.cfe").read_bytes() == stable_cfe.read_bytes()
+    assert run(script, "bundle-policy", ready_mt).strip() == "mt"
+    run(script, "check-bundle", ready_mt | {"MECHEL_BUILD_SELECTION": "both"})
+    assert not list(develop.glob(".nightly-*.tmp"))
     print("PASS draft bundles: require both files, reuse stable files, snapshot partial builds, and name network CF copies")
 
 
@@ -413,6 +422,7 @@ def verify_work_report(run, scripts, agent):
     git("init", "-q", "-b", "develop")
     git("config", "user.name", "Автор")
     git("config", "user.email", "author@example.test")
+    git("config", "merge.log", "false")
     git("commit", "-q", "--allow-empty", "-m", "Начало")
     baseline = git("rev-parse", "HEAD")
     git("switch", "-q", "-c", "feature")
@@ -431,7 +441,7 @@ def verify_work_report(run, scripts, agent):
     git("revert", "--no-edit", "-m", "1", merged)
     head = git("rev-parse", "HEAD")
     expected = [
-        {"title": '**Работа отменена: Revert "Merge branch \'feature\' into \'develop\'"**',
+        {"title": "**Работа отменена: feature**",
          "sppr": "", "author": "Автор", "gitlab": ""},
         {"title": f"**{title}**", "sppr": "e1cib/data/Work", "author": "Соавтор", "gitlab": "https://example.test/mr/124"},
     ]
@@ -447,10 +457,75 @@ def verify_work_report(run, scripts, agent):
     first_date = str(int(time.time()) - 3600)
     run(script, "", context | {"MECHEL_REPORT_BASELINE": "", "MECHEL_REPORT_SINCE": first_date})
     assert json.loads(report.read_text(encoding="utf-8")) == expected
+    # Jenkins withEnv removes variables assigned empty strings. Exercise an absent baseline as well.
+    original = os.environ.pop("MECHEL_REPORT_BASELINE", None)
+    try:
+        fallback = {key: value for key, value in context.items() if key != "MECHEL_REPORT_BASELINE"}
+        run(script, "", fallback | {"MECHEL_REPORT_SINCE": first_date})
+        assert json.loads(report.read_text(encoding="utf-8")) == expected
+        old_report = report.read_bytes()
+        failure = run(script, "", fallback | {"MECHEL_REPORT_SINCE": ""}, success=False)
+        assert "MECHEL_REPORT_SINCE" in failure
+        assert report.read_bytes() == old_report
+    finally:
+        if original is not None:
+            os.environ["MECHEL_REPORT_BASELINE"] = original
     run(script, "", context | {"MECHEL_REPORT_BASELINE": head})
     assert json.loads(report.read_text(encoding="utf-8")) == []
     assert sorted(path.name for path in report.parent.iterdir()) == ["commits.json"]
-    print("PASS work report: legacy JSON, merge and revert, quoting, initial and empty range, previous report preserved")
+
+    git("branch", "-D", "feature")
+    samples = """
+feature/5704_5720_5717: Общее название
+
+### Проверки выполнены по следующему списку полностью
+- [x] Код отформатирован
+- [ ] Выполнена проверка расширения
+
+feature/5704: Документ
+e1cib/data/Справочник.ЗадачиПроцесса?ref=1
+*Исправлена форма
+feature/5720: Отражение начисления
+e1cib/data/Справочник.ТехническиеПроекты?ref=2
+- Исправлены проводки
+feature/5717: Движения документа
+e1cib/data/Справочник.ЗадачиПроцесса?ref=3
+e1cib/data/Справочник.ЗадачиПроцесса?ref=4
+### Общие изменения
+* Оптимизация
+Co-authored-by: Первый Автор <first@example.test>
+Co-authored-by: Второй Автор <second@example.test>
+https://example.test/merge_requests/12280
+"""
+    git("switch", "-q", "-c", "feature/5704_5720_5717")
+    git("commit", "-q", "--allow-empty", "-m", "Работы внутри ветки")
+    git("switch", "-q", "develop")
+    git("merge", "--no-ff", "feature/5704_5720_5717", "-m",
+        "Merge branch 'feature/5704_5720_5717' into 'develop'", "-m", samples)
+    group = git("rev-parse", "HEAD")
+    run(script, "", context | {"MECHEL_REPORT_BASELINE": head, "MECHEL_ERP_COMMIT": group})
+    actual = json.loads(report.read_text(encoding="utf-8"))
+    assert [work["title"] for work in actual] == [
+        "**feature/5704: Документ**", "**feature/5720: Отражение начисления**", "**feature/5717: Движения документа**"
+    ], actual
+    assert [work["sppr"][-1] for work in actual] == ["1", "2", "3"]
+    assert [work["changes"] for work in actual] == [
+        ["Исправлена форма", "Оптимизация"], ["Исправлены проводки", "Оптимизация"], ["Оптимизация"]
+    ], actual
+    assert actual[2]["spprLinks"] == ["e1cib/data/Справочник.ЗадачиПроцесса?ref=4"]
+    assert all(work["author"] == "Первый Автор, Второй Автор" for work in actual)
+    assert all(work["gitlab"] == "https://example.test/merge_requests/12280" for work in actual)
+    git("switch", "-q", "-c", "fix/12001_12002")
+    git("commit", "-q", "--allow-empty", "-m", "Работа без полного описания")
+    git("switch", "-q", "develop")
+    git("merge", "--no-ff", "fix/12001_12002", "-m", "Merge branch 'fix/12001_12002' into 'develop'",
+        "-m", "fix/12001: Исправление без ссылки")
+    run(script, "", context | {"MECHEL_REPORT_BASELINE": group, "MECHEL_ERP_COMMIT": git("rev-parse", "HEAD")})
+    actual = json.loads(report.read_text(encoding="utf-8"))
+    assert [work["title"] for work in actual] == ["**fix/12001: Исправление без ссылки**", "**fix/12002**"], actual
+    assert all(work["sppr"] == "" and work["author"] == "Автор" for work in actual)
+    assert sorted(path.name for path in report.parent.iterdir()) == ["commits.json"]
+    print("PASS work report: legacy JSON, merge, revert, group work, notes, incomplete data, initial and empty range")
 
 
 def main():

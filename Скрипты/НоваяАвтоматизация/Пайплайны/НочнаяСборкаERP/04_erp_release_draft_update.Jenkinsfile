@@ -16,9 +16,9 @@ pipeline {
     }
     parameters {
         string(name: 'LABEL', defaultValue: 'erp_325', description: 'Метка Windows-агента Jenkins.')
-        choice(name: 'ARTIFACT_SOURCE', choices: ['dispatcher', 'nightly', 'branch'],
-            description: 'dispatcher — комплект из 03, nightly — комплект напрямую из 01, branch — самостоятельная сборка из ветки ERP.')
-        string(name: 'SOURCE_BUILD', defaultValue: '', description: 'Номер 03 для dispatcher или номер 01 для nightly. При автозапуске dispatcher берет вызвавшую сборку. Для branch оставьте пустым.')
+        choice(name: 'ARTIFACT_SOURCE', choices: ['dispatcher', 'nightly', 'develop', 'branch'],
+            description: 'dispatcher — комплект из 03, nightly — комплект напрямую из 01, develop — готовые файлы из artifactsRoot/develop, branch — самостоятельная сборка из ветки ERP.')
+        string(name: 'SOURCE_BUILD', defaultValue: '', description: 'Номер 03 для dispatcher или номер 01 для nightly. При автозапуске dispatcher берет вызвавшую сборку. Для develop и branch оставьте пустым.')
         string(name: 'BRANCH_NAME', defaultValue: 'develop', description: 'Ветка ERP для самостоятельной сборки branch, например hotfix/2.5.27.107.')
         string(name: 'RESUME_BUILD', defaultValue: '', description: 'Номер исходной незавершенной сборки 04. Повторите ее параметры на том же агенте.')
         string(name: 'BASE_NAME', defaultValue: '', description: 'Имя драфт-базы из erp-automation.json. При автозапуске передает джоба 03.')
@@ -75,6 +75,9 @@ pipeline {
                             if (mode == 'branch' && (source || !mechelCi.isErpBranchNameValid(branch))) {
                                 error('Для branch заполните корректный BRANCH_NAME и оставьте SOURCE_BUILD пустым.')
                             }
+                            if (mode == 'develop' && source) {
+                                error('Для develop оставьте SOURCE_BUILD пустым.')
+                            }
                             def selection = mechelCi.fileSelection(params.LOAD_CF == true, params.LOAD_EXT == true)
                             if (selection == 'none' && !params.NEED_FIRST_MAINTENCE) {
                                 error('Выберите LOAD_CF, LOAD_EXT или NEED_FIRST_MAINTENCE.')
@@ -99,7 +102,13 @@ pipeline {
                                 def useLocal = mechelCi.checkpointDone('manifest')
                                 dir(env.MECHEL_RUN_DIR) {
                                     def job = mode == 'nightly' ? '01_erp_develop_build' : '03_erp_trigger_release_drafts'
-                                    def bundle = mechelCi.readNightlyManifest(job, source, useLocal)
+                                    def bundle
+                                    if (mode == 'develop' && !useLocal && !fileExists('nightly-build.json')) {
+                                        bundle = mechelCi.publishReadyDevelop(settings, [draft.id])
+                                        writeJSON file: 'nightly-build.json', json: bundle
+                                    } else {
+                                        bundle = mechelCi.readNightlyManifest(job, source, useLocal || mode == 'develop')
+                                    }
                                     if (bundle.version >= 2 && !bundle.drafts.any { it.id == draft.id && it.address == draft.address }) {
                                         error('Драфт отсутствует в манифесте комплекта или его id либо адрес изменились. Выберите новый комплект или branch.')
                                     }
@@ -111,7 +120,8 @@ pipeline {
                                     env.MECHEL_ARTIFACT_ID = bundle.bundle
                                     env.MECHEL_LOG_LEVEL = params.ENABLE_LOG || bundle.detailed ? 'DEBUG' : 'INFO'
                                     env.MECHEL_BUNDLE_EXPECTED_SELECTION = available
-                                    currentBuild.description = "${draft.address}. Комплект develop #${bundle.build}"
+                                    currentBuild.description = mode == 'develop' ? "${draft.address}. Готовые файлы develop" :
+                                        "${draft.address}. Комплект develop #${bundle.build}"
                                 }
                                 mechelCi.checkpoint('manifest') {}
                             }

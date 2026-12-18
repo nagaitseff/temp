@@ -35,15 +35,25 @@ pipeline {
             script {
                 if (env.MECHEL_CLEANUP_DIR) {
                     archiveArtifacts artifacts: "${env.MECHEL_CLEANUP_DIR}/cleanup.log", allowEmptyArchive: true
-                    dir(env.MECHEL_CLEANUP_DIR) { deleteDir() }
                 }
             }
         }
-        failure {
-            script { mechelCi.notifyResult(env.MECHEL_MAIL_GROUP ?: 'dev', currentBuild.description ?: 'Ошибка очистки артефактов ERP') }
-        }
         cleanup {
-            script { mechelCi.removeSettingsSnapshot() }
+            script {
+                try {
+                    if (currentBuild.currentResult in ['FAILURE', 'UNSTABLE']) {
+                        mechelCi.notifyResult(env.MECHEL_MAIL_GROUP ?: 'dev', currentBuild.description ?: 'Ошибка очистки артефактов ERP')
+                    }
+                } finally {
+                    try {
+                        if (env.MECHEL_CLEANUP_DIR) {
+                            dir(env.MECHEL_CLEANUP_DIR) { deleteDir() }
+                        }
+                    } finally {
+                        mechelCi.removeSettingsSnapshot()
+                    }
+                }
+            }
         }
     }
 }

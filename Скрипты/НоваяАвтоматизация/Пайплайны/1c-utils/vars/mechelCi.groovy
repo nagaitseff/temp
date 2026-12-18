@@ -114,14 +114,50 @@ def enterprise(String action, String title, String logFile, String credentialId)
     }
 }
 
-def notifyResult(String groupName, String details = '') {
+def sendBuildResult(String recipients, String details = '') {
     def status = [SUCCESS: 'Успешно', FAILURE: 'Ошибка', UNSTABLE: 'Нестабильно'][currentBuild.currentResult]
-    if (!status || !env.MECHEL_MAILING_LIST) {
+    if (!status || !recipients?.trim()) {
         return
     }
     def subject = "${status}. ${env.JOB_NAME} #${env.BUILD_NUMBER}"
-    def body = [subject, details, env.BUILD_URL].findAll { it }.join('\n')
+    def attachLogs = currentBuild.currentResult in ['FAILURE', 'UNSTABLE']
+    def logDirectory = env.MECHEL_RUN_DIR ?: env.MECHEL_CLEANUP_DIR
+    def mailDir = ".mechel-mail-logs-${env.BUILD_NUMBER}"
+    def zipPath = "${mailDir}/logs.zip"
+    def archiveReady = false
 
+    catchError(buildResult: 'SUCCESS', catchInterruptions: false, message: 'Ошибка уведомления Lotus') {
+        try {
+            if (attachLogs && logDirectory) {
+                catchError(buildResult: 'SUCCESS', catchInterruptions: false,
+                    message: 'Не удалось подготовить архив журналов. Отправляем письмо с журналом Jenkins.') {
+                    if (findFiles(glob: "${logDirectory}/*.log").length > 0) {
+                        zip zipFile: zipPath, dir: logDirectory, glob: '*.log', overwrite: true
+                        archiveReady = true
+                    }
+                }
+            }
+            def body = [subject, details, env.BUILD_URL]
+            if (attachLogs && env.BUILD_URL) {
+                body.add("Журналы сборки: ${env.BUILD_URL}artifact/")
+            }
+            emailext subject: subject, body: body.findAll { it }.join('\n'), mimeType: 'text/plain',
+                from: 'jenkins@mechel.com', to: recipients, attachLog: attachLogs, compressLog: attachLogs,
+                attachmentsPattern: archiveReady ? zipPath : ''
+            info(attachLogs ? 'Уведомление Lotus отправлено с журналами.' : 'Уведомление Lotus отправлено.')
+        } finally {
+            if (attachLogs && fileExists(mailDir)) {
+                dir(mailDir) { deleteDir() }
+            }
+        }
+    }
+}
+
+def notifyResult(String groupName, String details = '') {
+    if (!(currentBuild.currentResult in ['SUCCESS', 'FAILURE', 'UNSTABLE']) || !env.MECHEL_MAILING_LIST) {
+        return
+    }
+    def recipients = ''
     catchError(buildResult: 'SUCCESS', catchInterruptions: false, message: 'Ошибка уведомления Lotus') {
         dir(".mechel-mail-${env.BUILD_NUMBER}") {
             try {
@@ -132,20 +168,20 @@ copy /Y "%MECHEL_MAILING_LIST%" "mailing-list.json" >nul
                 if (!(mailingList instanceof Map) || !(mailingList[groupName] instanceof List)) {
                     error("В mailing-list.json ожидается массив адресов для группы ${groupName}.")
                 }
-                def recipients = mailingList[groupName]
-                if (recipients.any { !(it instanceof String) || !it.trim() }) {
+                def addresses = mailingList[groupName]
+                if (addresses.any { !(it instanceof String) || !it.trim() }) {
                     error("Группа ${groupName} содержит пустой адрес или значение другого типа.")
                 }
-                if (recipients) {
-                    emailext subject: subject, body: body, mimeType: 'text/plain',
-                        from: 'jenkins@mechel.com', to: recipients.collect { it.trim() }.join(',')
-                    info("Уведомление Lotus отправлено группе ${groupName}.")
-                } else {
-                    info("Группа ${groupName} пуста. Рассылка пропущена.")
-                }
+                recipients = addresses.collect { it.trim() }.unique().join(',')
             } finally {
                 deleteDir()
             }
+        }
+        if (recipients) {
+            info("Отправляем уведомление Lotus группе ${groupName}.")
+            sendBuildResult(recipients, details)
+        } else {
+            info("Группа ${groupName} пуста. Рассылка пропущена.")
         }
     }
 }
@@ -650,10 +686,11 @@ def readNightlyManifest(String job, String requestedBuild = '', boolean useLocal
     def manifest = readJSON file: 'nightly-build.json', returnPojo: true
     if (!(manifest instanceof Map) || !(manifest.version in [1, 2, 3]) || !manifest.job || !(manifest.build ==~ /[1-9][0-9]*/)
         || (!(manifest.commit ==~ /(?:[0-9a-f]{40}|[0-9a-f]{64})/)
-            && !(manifest.selection == 'none' && manifest.commit == ''))
+            && !(manifest.commit == '' && (manifest.selection == 'none' || manifest.sourceBuild)))
         || !(manifest.selection in ['none', 'cf', 'cfe', 'both'])
         || (manifest.version == 3 && manifest.draftSelection != (manifest.updateDraft ? 'both' : 'none'))
         || (manifest.selection == 'none' && !(manifest.version == 3 && manifest.draftSelection == 'both')
+            && !(manifest.mtSelection in ['cf', 'cfe', 'both'])
             ? manifest.bundle != '' : !(manifest.bundle ==~ /[0-9a-f]{32}/))
         || !(manifest.updateDraft instanceof Boolean) || !(manifest.detailed instanceof Boolean)
         || !(manifest.draftMaintenance instanceof Boolean)) {
@@ -663,8 +700,37 @@ def readNightlyManifest(String job, String requestedBuild = '', boolean useLocal
         manifest.mtTarget = baseAddress(manifest.mtTarget, 'nightly-build.json/mtTarget')
         manifest.drafts = draftTargets(manifest.drafts, 'nightly-build.json/drafts')
     }
+    if (manifest.containsKey('sourceBuild') && !(manifest.sourceBuild ==~ /[1-9][0-9]*/)) {
+        error('Некорректный номер исходной сборки в манифесте.')
+    }
+    if (!manifest.containsKey('mtSelection')) {
+        manifest.mtSelection = manifest.selection
+    }
+    if (!(manifest.mtSelection in ['none', 'cf', 'cfe', 'both'])) {
+        error('В манифесте указаны некорректные файлы для МТ.')
+    }
     info("Сборка develop ${manifest.job} #${manifest.build}, коммит ${manifest.commit ?: 'без checkout'}, файлы ${manifest.selection}.")
     return manifest
+}
+
+// Создает неизменяемый сетевой комплект из готовых CF и CFE без сборки из исходников.
+def publishReadyDevelop(Map settings, List participants) {
+    def bundleId = oneScript('Получить номер комплекта готовых файлов develop', env.MECHEL_PREPARE_SCRIPT, 'bundle-id', true).trim()
+    if (!(bundleId ==~ /[0-9a-f]{32}/) || !participants) {
+        error('Для комплекта готовых файлов нужны корректный идентификатор и список баз-получателей.')
+    }
+    withEnv(["MECHEL_ARTIFACT_ID=${bundleId}", 'MECHEL_BUILD_SELECTION=none',
+             'MECHEL_BUNDLE_DRAFT_FILES=true', "MECHEL_BUNDLE_POLICY=${participants.join(',')}"]) {
+        lock(resource: 'mechel-develop-artifacts') {
+            oneScript('Подготовить комплект из готовых файлов develop', env.MECHEL_PREPARE_SCRIPT, 'publish')
+        }
+    }
+    def updateDraft = participants.any { it != 'mt' }
+    return [version: 3, job: env.JOB_NAME, build: env.BUILD_NUMBER, commit: '',
+        developCommit: '', mtTarget: settings.nightly.mtTarget, drafts: settings.drafts,
+        bundle: bundleId, selection: 'none', mtSelection: participants.contains('mt') ? 'both' : 'none',
+        draftSelection: updateDraft ? 'both' : 'none', updateDraft: updateDraft,
+        draftMaintenance: false, detailed: env.MECHEL_LOG_LEVEL == 'DEBUG']
 }
 
 def legacyDraftTargets(def bundle, List configuredDrafts) {
@@ -705,7 +771,7 @@ def applyMechel(String credentialId, boolean resume = false) {
     }
 }
 
-def finishNightly(String tokenId = '', boolean detailed = false, String unlockAction = '') {
+def finishNightly(String tokenId = '', boolean detailed = false, String unlockAction = '', boolean sendNotification = true) {
     reportLockState()
     if (env.MECHEL_RUN_DIR && fileExists(env.MECHEL_RUN_DIR)) {
         catchError(buildResult: 'FAILURE', catchInterruptions: false, message: 'Не удалось сохранить журналы') {
@@ -734,6 +800,8 @@ for %%F in (1Cv8.cf Mechel.cfe fm_release_draft.epf) do (
             }
         }
     }
-    notifyResult(env.MECHEL_MAIL_GROUP ?: 'dev', currentBuild.description ?: '')
+    if (sendNotification) {
+        notifyResult(env.MECHEL_MAIL_GROUP ?: 'dev', currentBuild.description ?: '')
+    }
     removeSettingsSnapshot()
 }
