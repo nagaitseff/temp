@@ -7,6 +7,7 @@
 | Обновить базу МТ из комплекта ночной сборки | [02_erp_mt_develop_update](НочнаяСборкаERP/02_erp_mt_develop_update.Jenkinsfile) |
 | Поставить в очередь обновление драфтов | [03_erp_trigger_release_drafts](НочнаяСборкаERP/03_erp_trigger_release_drafts.Jenkinsfile) |
 | Сделать бэкап одного драфта и обновить его | [04_erp_release_draft_update](НочнаяСборкаERP/04_erp_release_draft_update.Jenkinsfile) |
+| Собрать и проверить хотфикс ERP, опубликовать поставку | [07_erp_hotfix](ХотфиксERP/README.md) |
 | Найти или удалить устаревшие файлы с сетевого ресурса | [99_erp_cleanup](99_erp_cleanup.Jenkinsfile). Для отчета снимите `APPLY_CHANGES`. |
 | Проверить, что агент читает состояние тестовой базы через оркестратор | [ПроверитьАПИ](../Библиотека/mechel/docs/ПРОВЕРКА.md#проверить-доступ-к-базе-в-jenkins) |
 

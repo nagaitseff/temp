@@ -411,7 +411,7 @@ def removeNightlyWorkFiles() {
     }
 }
 
-def nightlyWorkspace(String target, boolean detailed) {
+def nightlyWorkspace(String target, boolean detailed, String prefix = 'mechel-nightly') {
     env.MECHEL_RESTORE_TARGET = target
     env.MECHEL_RESTORE_MODE = 'prepare'
     env.MECHEL_FILES_DIR = ''
@@ -420,7 +420,7 @@ def nightlyWorkspace(String target, boolean detailed) {
     env.MECHEL_WORK_FILES_ID = ''
     env.MECHEL_ENTERPRISE_USER = 'DataExchange'
     env.MECHEL_LOG_LEVEL = detailed ? 'DEBUG' : 'INFO'
-    env.MECHEL_RUN_DIR = "mechel-nightly/${env.BUILD_NUMBER}"
+    env.MECHEL_RUN_DIR = "${prefix}/${env.BUILD_NUMBER}"
     dir(env.MECHEL_RUN_DIR) {
         env.MECHEL_CONFIG_DIR = pwd()
     }
@@ -463,8 +463,8 @@ def fetchNightlyFiles(String consumer, boolean completeSelection = true) {
     }
 }
 
-def restoreNightly(String source, String tokenId, String passwordId) {
-    withEnv(["MECHEL_RESTORE_SOURCE=${source}", 'MECHEL_RESTORE_MAKE_COPY=false',
+def restoreNightly(String source, String tokenId, String passwordId, boolean online = false) {
+    withEnv(["MECHEL_RESTORE_SOURCE=${source}", "MECHEL_RESTORE_MAKE_COPY=${online}",
              'MECHEL_RESTORE_MODE=restore', 'MECHEL_RESTORE_GUID=', 'MECHEL_RESTORE_OSNAME=',
              'MECHEL_RESTORE_WAIT_MINUTES=120', 'MECHEL_RESTORE_GUID_FILE=restore-guid.txt']) {
         oneScript('Проверить адреса восстановления', env.MECHEL_RESTORE_SCRIPT, 'check')
@@ -476,14 +476,14 @@ def restoreNightly(String source, String tokenId, String passwordId) {
                          string(credentialsId: passwordId, variable: 'MECHEL_ENTERPRISE_PASSWORD')]) {
             if (newRequest) {
                 withEnv(['MECHEL_RESTORE_USER=DataExchange']) {
-                    oneScript('Создать заявку на восстановление ночной базы', env.MECHEL_RESTORE_SCRIPT, 'create')
+                    oneScript('Создать заявку на восстановление базы', env.MECHEL_RESTORE_SCRIPT, 'create')
                 }
             }
             def guid = readFile(file: 'restore-guid.txt', encoding: 'UTF-8').trim()
             info("Ожидание заявки ${guid}, до 120 мин.")
             // Пароль остается доступен для маскирования ответов API, запрос статуса передает только GUID и токен.
             withEnv(["MECHEL_RESTORE_GUID=${guid}"]) {
-                oneScript('Дождаться восстановления ночной базы', env.MECHEL_RESTORE_SCRIPT, 'wait')
+                oneScript('Дождаться восстановления базы', env.MECHEL_RESTORE_SCRIPT, 'wait')
             }
         }
     }

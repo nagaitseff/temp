@@ -22,6 +22,7 @@
     "toolkitSetup": "НастроитьInfostartToolkit.epf",
     "toolkitExtension": "InfostartToolkitCORP.cfe",
     "yaxunitExtension": "YAxUnit.cfe",
+    "smokeExtension": "Smoke.cfe",
     "yaxunitSmokeConfig": "yaxunit_smoke.json"
   },
   "mailGroup": "dev",
@@ -31,6 +32,18 @@
   "cleanup": {
     "workArtifactsDays": 7,
     "failedBundlesDays": 14
+  },
+  "deliveryRoot": "\\\\mechel\\UKM\\Exchange\\DeliveryFilesToWorkBases",
+  "hotfix": {
+    "root": "\\\\ukm-sapp108\\origin\\hotfix",
+    "supplyDirectory": "\\\\ukm-sapp108\\origin\\hotfix\\supply_hotfix_files",
+    "buildTarget": "UKM-SAPP123:8541|ERP_HOTFIX",
+    "testTarget": "UKM-SAPP123:2541|ERP_HOTFIX_TEST",
+    "restoreSources": {
+      "ERP_YU": "UKM-SAPP148:1541|ERP_YU",
+      "ERP_KGOK": "UKM-SAPP150:1541|ERP_KGOK",
+      "ERP_YKUZ": "UKM-SAPP163:1541|ERP_YKUZ"
+    }
   },
   "nightly": {
     "workReport": {

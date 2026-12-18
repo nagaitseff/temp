@@ -136,7 +136,7 @@ lock(resource: mechelCi.targetResource(target), variable: 'MECHEL_TARGET_LOCK') 
 
 ### restoreNightly
 
-`mechelCi.restoreNightly(settings.nightly.restoreSource, params.TOKEN, params.ENTERPRISE_PASSWORD)` заказывает восстановление и ждет до 120 минут. При повторе использует сохраненный `restore-guid.txt`.
+`mechelCi.restoreNightly(settings.nightly.restoreSource, params.TOKEN, params.ENTERPRISE_PASSWORD)` заказывает восстановление и ждет до 120 минут. При повторе использует сохраненный `restore-guid.txt`. Четвертый необязательный аргумент `true` заказывает свежую онлайн-копию через параметр оркестратора `makecopy`, как в хотфиксе.
 
 ### applyMechel
 
