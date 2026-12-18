@@ -89,9 +89,18 @@ def publishWorkReport(Map settings) {
     if (!destination.startsWith('\\\\') || destination.tokenize('\\').size() < 3) {
         error('В nightly.workReport.file укажите полный UNC-путь к файлу списка работ.')
     }
-    dir('erp-source') {
-        withEnv(["MECHEL_REPORT_FILE=${destination}", "MECHEL_REPORT_BASELINE=${range.baseline}", "MECHEL_REPORT_SINCE=${range.since}"]) {
-            mechelCi.oneScript('Сформировать commits.json из истории develop', env.MECHEL_WORK_REPORT_SCRIPT)
+    def artifact = "${snapshot}/commits.json"
+    def artifactPath = "${pwd()}/${artifact}"
+    try {
+        dir('erp-source') {
+            withEnv(["MECHEL_REPORT_FILE=${destination}", "MECHEL_REPORT_ARTIFACT=${artifactPath}",
+                     "MECHEL_REPORT_BASELINE=${range.baseline}", "MECHEL_REPORT_SINCE=${range.since}"]) {
+                mechelCi.oneScript('Сформировать commits.json из истории develop', env.MECHEL_WORK_REPORT_SCRIPT)
+            }
+        }
+    } finally {
+        if (fileExists(artifact)) {
+            archiveArtifacts artifacts: artifact
         }
     }
     if (advanceReport) {

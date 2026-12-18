@@ -416,8 +416,9 @@ def verify_backup(run, scripts, agent):
 
 
 def verify_work_report(run, scripts, agent):
-    def git(*args):
-        return subprocess.run(["git", *args], cwd=agent, check=True, capture_output=True, encoding="utf-8").stdout.strip()
+    def git(*args, environment=None):
+        return subprocess.run(["git", *args], cwd=agent, check=True, capture_output=True,
+                              encoding="utf-8", env=os.environ | (environment or {})).stdout.strip()
 
     git("init", "-q", "-b", "develop")
     git("config", "user.name", "Автор")
@@ -446,11 +447,14 @@ def verify_work_report(run, scripts, agent):
         {"title": f"**{title}**", "sppr": "e1cib/data/Work", "author": "Соавтор", "gitlab": "https://example.test/mr/124"},
     ]
     report = agent / "reports & archived %" / "commits.json"
+    artifact = agent / "jenkins-artifacts" / "commits.json"
     script = scripts / "ПодготовитьСообщениеОСборке.os"
-    context = {"MECHEL_ERP_COMMIT": head, "MECHEL_REPORT_BASELINE": baseline, "MECHEL_REPORT_FILE": str(report)}
+    context = {"MECHEL_ERP_COMMIT": head, "MECHEL_REPORT_BASELINE": baseline, "MECHEL_REPORT_FILE": str(report),
+               "MECHEL_REPORT_ARTIFACT": str(artifact)}
     run(script, "", context)
     actual = json.loads(report.read_text(encoding="utf-8"))
     assert actual == expected, actual
+    assert artifact.read_bytes() == report.read_bytes()
     old_report = report.read_bytes()
     run(script, "", context | {"MECHEL_REPORT_BASELINE": "a" * 40}, success=False)
     assert report.read_bytes() == old_report
@@ -525,7 +529,41 @@ https://example.test/merge_requests/12280
     assert [work["title"] for work in actual] == ["**fix/12001: Исправление без ссылки**", "**fix/12002**"], actual
     assert all(work["sppr"] == "" and work["author"] == "Автор" for work in actual)
     assert sorted(path.name for path in report.parent.iterdir()) == ["commits.json"]
-    print("PASS work report: legacy JSON, merge, revert, group work, notes, incomplete data, initial and empty range")
+
+    # Old work commits can be merged today. Only integration into develop matters.
+    before_daily_merges = git("rev-parse", "HEAD")
+    old_date = "2020-01-01T10:00:00+00:00"
+    old_dates = {"GIT_AUTHOR_DATE": old_date, "GIT_COMMITTER_DATE": old_date}
+    for number in range(5581, 5591):
+        branch = f"feature/{number}"
+        git("switch", "-q", "-c", branch)
+        git("commit", "-q", "--allow-empty", "-m", "Старая работа в ветке", environment=old_dates)
+        git("switch", "-q", "develop")
+        git("merge", "--no-ff", branch, "-m", f"Merge branch '{branch}' into 'develop'",
+            "-m", f"{branch}: Работа {number}\nhttp://example.test/mechel/erp/-/merge_requests/{number}")
+    git("commit", "-q", "--allow-empty", "-m", "feature/5599: Squash merge", "-m",
+        "See merge request mechel/erp!12274")
+    git("commit", "-q", "--allow-empty", "-m", "Прямой коммит со старой датой", environment=old_dates)
+    daily_head = git("rev-parse", "HEAD")
+    daily_context = context | {"MECHEL_ERP_COMMIT": daily_head, "MECHEL_GIT_URL": "http://example.test/mechel/erp.git"}
+    run(script, "", daily_context | {"MECHEL_REPORT_BASELINE": before_daily_merges})
+    actual = json.loads(report.read_text(encoding="utf-8"))
+    assert len(actual) == 11, actual
+    assert actual[0]["title"] == "**feature/5599: Squash merge**"
+    assert actual[0]["gitlab"] == "http://example.test/mechel/erp/-/merge_requests/12274"
+    assert [work["title"].split(":")[0] for work in actual[1:]] == [
+        f"**feature/{number}" for number in reversed(range(5581, 5591))]
+    assert all(work["gitlab"].endswith(str(number)) for work, number in zip(actual[1:], reversed(range(5581, 5591))))
+    assert artifact.read_bytes() == report.read_bytes()
+    run(script, "", daily_context | {"MECHEL_REPORT_BASELINE": "", "MECHEL_REPORT_SINCE": first_date})
+    filtered = json.loads(report.read_text(encoding="utf-8"))
+    assert filtered[:11] == actual
+    failed_destination = agent / "blocked-publication"
+    failed_destination.mkdir()
+    run(script, "", daily_context | {"MECHEL_REPORT_BASELINE": before_daily_merges,
+                                    "MECHEL_REPORT_FILE": str(failed_destination)}, success=False)
+    assert json.loads(artifact.read_text(encoding="utf-8")) == actual
+    print("PASS work report: merged works by integration, old branch commits, squash MR, legacy JSON, artifact on publishing failure")
 
 
 def main():
